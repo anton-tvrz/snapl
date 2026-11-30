@@ -1,0 +1,34 @@
+{#- The site edge's IPv4 interface ACLs and their ingress bindings (spec 008).
+
+    Written against the config SR Linux v26.3.1 held for the rule (capture C2,
+    tests/unit/test_orchestrator/fixtures/srlinux_v26_3_1_acl_applied.json).
+    Bindings are a list directly under acl, keyed by interface-id, on
+    subinterface 0, the only one interfaces.j2 renders. An unset prefix or
+    description is left out, never sent empty. The renderer hands the filters
+    grouped by name and each list in sequence order, and the bindings sorted. -#}
+{%- set filters = [] -%}
+{%- for acl in acl_filters -%}
+  {%- set entries = [] -%}
+  {%- for e in acl.entries -%}
+    {%- set item = {"sequence-id": e.sequence} -%}
+    {%- if e.description is not none -%}{%- set _ = item.update({"description": e.description}) -%}{%- endif -%}
+    {%- set ipv4 = {} -%}
+    {%- if e.source_prefix is not none -%}{%- set _ = ipv4.update({"source-ip": {"prefix": e.source_prefix}}) -%}{%- endif -%}
+    {%- if e.destination_prefix is not none -%}{%- set _ = ipv4.update({"destination-ip": {"prefix": e.destination_prefix}}) -%}{%- endif -%}
+    {%- if ipv4 -%}{%- set _ = item.update({"match": {"ipv4": ipv4}}) -%}{%- endif -%}
+    {%- set _ = item.update({"action": {e.action: {}}}) -%}
+    {%- set _ = entries.append(item) -%}
+  {%- endfor -%}
+  {%- set _ = filters.append({"name": acl.name, "type": "ipv4", "entry": entries}) -%}
+{%- endfor -%}
+{%- set payload = {"acl-filter": filters} if filters else {} -%}
+{%- set bound = [] -%}
+{%- for b in acl_bindings -%}
+  {%- set _ = bound.append({
+        "interface-id": b.interface ~ ".0",
+        "interface-ref": {"interface": b.interface, "subinterface": 0},
+        "input": {"acl-filter": [{"name": b.acl_name, "type": "ipv4"}]},
+      }) -%}
+{%- endfor -%}
+{%- if bound -%}{%- set _ = payload.update({"interface": bound}) -%}{%- endif -%}
+{{ payload | tojson }}

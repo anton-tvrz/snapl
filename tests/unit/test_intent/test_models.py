@@ -1,6 +1,6 @@
 """Unit tests for Pydantic models in snapl_intent.models.
 
-Covers: Device, Interface, BGPSession, RoutingPolicy, DesiredState, Schema,
+Covers: Device, Interface, BGPSession, RoutingPolicy, AclEntry, AclBinding, DesiredState, Schema,
 ProvisionResult, SeedResult, DeleteResult.
 """
 
@@ -13,6 +13,8 @@ import pytest
 from pydantic import ValidationError
 
 from snapl_intent.models import (
+    AclBinding,
+    AclEntry,
     BGPSession,
     DeleteResult,
     DesiredState,
@@ -227,6 +229,83 @@ class TestRoutingPolicy:
 
 
 # ---------------------------------------------------------------------------
+# AclEntry / AclBinding (spec 008, data-model §2)
+# ---------------------------------------------------------------------------
+
+
+class TestAclEntry:
+    """One entry of an IPv4 interface ACL: a sequence, an action and what it matches."""
+
+    def _entry(self, **overrides):
+        fields = {
+            "id": uuid4(),
+            "device_id": uuid4(),
+            "acl_name": "ot-ingress",
+            "sequence": 20,
+            "action": "drop",
+            "source_prefix": "0.0.0.0/0",
+            "destination_prefix": "0.0.0.0/0",
+            "description": "deny OT to anything else",
+        }
+        fields.update(overrides)
+        return AclEntry(**fields)
+
+    def test_a_full_entry_is_kept_as_written(self):
+        entry = self._entry()
+        assert (entry.acl_name, entry.sequence, entry.action) == ("ot-ingress", 20, "drop")
+        # "Any" written as 0.0.0.0/0 stays as written: the device keeps it too (C2).
+        assert entry.source_prefix == "0.0.0.0/0"
+        assert entry.destination_prefix == "0.0.0.0/0"
+
+    def test_prefixes_and_description_are_optional(self):
+        entry = AclEntry(id=uuid4(), device_id=uuid4(), acl_name="a", sequence=10, action="accept")
+        assert entry.source_prefix is None
+        assert entry.destination_prefix is None
+        assert entry.description is None
+
+    @pytest.mark.parametrize("sequence", [0, -1])
+    def test_the_sequence_is_positive(self, sequence):
+        with pytest.raises(ValidationError):
+            self._entry(sequence=sequence)
+
+    def test_the_action_is_accept_or_drop(self):
+        assert self._entry(action="accept").action == "accept"
+        with pytest.raises(ValidationError):
+            self._entry(action="reject")
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [
+            "10.40.20.1/24",  # host bits set
+            "not-a-prefix",
+            "2001:db8::/32",  # the first cut is IPv4 only
+            "10.40.20.0",  # no length
+        ],
+    )
+    def test_a_prefix_that_is_not_an_ipv4_network_is_refused(self, prefix):
+        with pytest.raises(ValidationError):
+            self._entry(source_prefix=prefix)
+        with pytest.raises(ValidationError):
+            self._entry(destination_prefix=prefix)
+
+    def test_unknown_fields_are_refused(self):
+        with pytest.raises(ValidationError):
+            self._entry(protocol="icmp")
+
+
+class TestAclBinding:
+    """An ACL applied to an interface's ingress traffic."""
+
+    def test_a_binding_names_the_interface_and_the_acl(self):
+        binding = AclBinding(device_id=uuid4(), interface="ethernet-1/3", acl_name="ot-ingress")
+        assert (binding.interface, binding.acl_name) == ("ethernet-1/3", "ot-ingress")
+
+    def test_unknown_fields_are_refused(self):
+        with pytest.raises(ValidationError):
+            AclBinding(device_id=uuid4(), interface="ethernet-1/3", acl_name="ot-ingress", direction="egress")
+
+
+# ---------------------------------------------------------------------------
 # DesiredState
 # ---------------------------------------------------------------------------
 
@@ -246,6 +325,16 @@ class TestDesiredState:
         assert state.interfaces == []
         assert state.bgp_sessions == []
         assert state.routing_policies == []
+        assert state.acl_entries == []
+        assert state.acl_bindings == []
+
+    def test_desired_state_carries_its_acl_entries_and_bindings(self):
+        device = self._make_device()
+        entry = AclEntry(id=uuid4(), device_id=device.id, acl_name="ot-ingress", sequence=10, action="accept")
+        binding = AclBinding(device_id=device.id, interface="ethernet-1/3", acl_name="ot-ingress")
+        state = DesiredState(device=device, acl_entries=[entry], acl_bindings=[binding])
+        assert state.acl_entries == [entry]
+        assert state.acl_bindings == [binding]
 
     def test_desired_state_carries_the_policies_its_sessions_name(self):
         policy = RoutingPolicy(name="underlay-loopbacks", accept_prefixes=["10.1.0.0/24 32..32"])

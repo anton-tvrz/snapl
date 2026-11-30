@@ -104,6 +104,31 @@ ENTITY_FIELD_MAP: dict[str, dict[str, Any]] = {
         "device_defaults": {"accept_prefixes": []},
         "protected": (),
     },
+    # One entry of an IPv4 interface ACL (spec 008), keyed by its list and its
+    # sequence. Like a BGP neighbour, an entry only exists because somebody
+    # wrote it, so its action and matches mark it as configured; a description
+    # alone never makes one. Paths observed on SR Linux v26.3.1 (PR D, C2).
+    "acl_entry": {
+        "fields": ["action", "source_prefix", "destination_prefix", "description"],
+        "path_template": "/acl/acl-filter[name={acl_name}][type=ipv4]/entry[sequence-id={sequence}]",
+        "key_fields": ("acl_name", "sequence"),
+        "value_fields": ("action", "source_prefix", "destination_prefix"),
+        # The factory control-plane filter shares the list (C1). It keeps the
+        # device reachable, like mgmt0, so it is never reported or removed.
+        # Protection names the filter: every entry under it is covered.
+        "protected": ("cpm",),
+    },
+    # An ACL applied to an interface's ingress traffic, on subinterface 0, the
+    # only one the templates render (data-model §5). Bindings are a list
+    # directly under /acl (C2). The factory filter is bound under /system,
+    # which this template never matches, so nothing is protected here (C1).
+    "acl_binding": {
+        "fields": ["acl_name"],
+        "path_template": "/acl/interface[interface-id={interface}.0]",
+        "key_fields": ("interface",),
+        "value_fields": ("acl_name",),
+        "protected": (),
+    },
     # No device-level entry: the executor manages no /system fields, and a
     # compared-but-never-rendered field is permanent phantom drift (#59).
     # Every field listed here must be rendered by the executor's templates —
@@ -165,6 +190,14 @@ def diff_desired_vs_actual(
     for policy in desired.routing_policies:
         items.extend(_diff_entity(policy, policy_spec, actual_data, kind="routing_policy"))
 
+    # ACL entries and their ingress bindings (spec 008)
+    entry_spec = ENTITY_FIELD_MAP["acl_entry"]
+    for entry in desired.acl_entries:
+        items.extend(_diff_entity(entry, entry_spec, actual_data, kind="acl_entry"))
+    binding_spec = ENTITY_FIELD_MAP["acl_binding"]
+    for acl_binding in desired.acl_bindings:
+        items.extend(_diff_entity(acl_binding, binding_spec, actual_data, kind="acl_binding"))
+
     # The reverse direction: entities the device carries that intent never
     # asked for (#54). Runs after the desired-driven pass so a report reads
     # "what is missing or wrong" before "what should not be here".
@@ -199,6 +232,22 @@ def diff_desired_vs_actual(
             actual_data,
             kind="routing_policy",
             desired_keys={(policy.name,) for policy in desired.routing_policies},
+        )
+    )
+    items.extend(
+        _undesired_entities(
+            entry_spec,
+            actual_data,
+            kind="acl_entry",
+            desired_keys={(entry.acl_name, entry.sequence) for entry in desired.acl_entries},
+        )
+    )
+    items.extend(
+        _undesired_entities(
+            binding_spec,
+            actual_data,
+            kind="acl_binding",
+            desired_keys={(acl_binding.interface,) for acl_binding in desired.acl_bindings},
         )
     )
 
@@ -321,8 +370,13 @@ def _entity_path(spec: dict[str, Any], key: tuple[Any, ...]) -> str:
 
 
 def _is_protected(key: tuple[str, ...], protected: tuple[str, ...]) -> bool:
-    """Whether ``key`` names a protected entity. Protected entries name one-key kinds' keys."""
-    return len(key) == 1 and key[0] in protected
+    """Whether ``key`` names a protected entity.
+
+    A protected name matches the key's first field: the whole key for a
+    one-field kind (``mgmt0``), the list for an ACL entry (``cpm``), so every
+    entry under a protected filter is covered (spec 008 C1).
+    """
+    return bool(key) and key[0] in protected
 
 
 def _diff_entity(

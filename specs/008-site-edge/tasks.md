@@ -164,28 +164,28 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T030 [P] [US1] Extend tests/unit/test_intent/test_models.py with `AclEntry` and `AclBinding` (data-model §2):
+- [x] T030 [P] [US1] Extend tests/unit/test_intent/test_models.py with `AclEntry` and `AclBinding` (data-model §2):
   - `sequence > 0`;
   - `action` is only `accept` or `drop`;
   - prefixes are optional IPv4 CIDR strings;
   - `extra="forbid"`;
   - `DesiredState` defaults both lists to `[]`, and every existing dcfabric constructor still validates.
-- [ ] T031 [P] [US1] Extend tests/unit/test_orchestrator/adapters/test_srlinux.py:
+- [x] T031 [P] [US1] Extend tests/unit/test_orchestrator/adapters/test_srlinux.py:
   - `DRIFT_PATHS` includes `/acl`;
   - the C1 fixtures normalize to no `acl_entry` or `acl_binding` key outside the protected set;
   - the C2 fixture normalizes to data-model §4's keys and values (2 entries, 1 binding, prefixes as written);
   - non-IPv4 filters and egress bindings are not emitted.
-- [ ] T032 [P] [US1] Extend tests/unit/test_observability/test_diff.py with the `acl_entry` and `acl_binding` kinds (data-model §5):
+- [x] T032 [P] [US1] Extend tests/unit/test_observability/test_diff.py with the `acl_entry` and `acl_binding` kinds (data-model §5):
   - desired from the site_edge state against the normalized C2 gives no items;
   - the C1 protected names never give an undesired item;
   - ordering is deterministic (spec 007 FR-009);
   - a dcfabric `DesiredState` against a dcfabric actual with factory `/acl` gives the same items as before.
-- [ ] T033 [P] [US1] Extend tests/unit/test_executor/test_renderer.py (contracts C-2):
+- [x] T033 [P] [US1] Extend tests/unit/test_executor/test_renderer.py (contracts C-2):
   - a site_edge `DesiredState` renders an `acl` key matching the C2 JSON;
   - entries are grouped by list, in sequence order;
   - each of the four guards raises `TemplateError` before any Set, and `dry_run` reports `render_error`: duplicate `(acl_name, sequence)`, a binding to an undeclared ACL, a binding on an interface absent from intent, and ACL intent without `acl.j2`;
   - every dcfabric `DesiredState` renders a byte-identical payload to today's (pin it against a saved render).
-- [ ] T034 [US1] Parametrize tests/unit/test_orchestrator/test_render_diff_contract.py by use case (research R12):
+- [x] T034 [US1] Parametrize tests/unit/test_orchestrator/test_render_diff_contract.py by use case (research R12):
   - a full site_edge fixture with ACL entries and a binding;
   - `_replay_through_adapter` learns the `acl` key;
   - the field-coverage guard checks the union across use cases;
@@ -193,12 +193,12 @@
 
 ### Implementation
 
-- [ ] T035 [US1] Add `AclEntry` and `AclBinding`, and `DesiredState.acl_entries` and `acl_bindings`, to packages/intent/snapl_intent/models.py.
-- [ ] T036 [US1] Add `"/acl"` to `DRIFT_PATHS`, and normalize entries and bindings per data-model §4, in packages/orchestrator/snapl_orchestrator/adapters/srlinux.py. Emit `"accept+drop"` if both action cases are ever present.
-- [ ] T037 [US1] Add the `acl_entry` and `acl_binding` kinds, with C1's protected names, to `ENTITY_FIELD_MAP`, and add both to the forward and undesired passes of `diff_desired_vs_actual` in packages/observability/snapl_observability/structural/diff.py.
-- [ ] T038 [US1] Create packages/executor/snapl_executor/templates/site_edge/ with copies of dcfabric's `interfaces.j2`, `bgp.j2` and `routing_policy.j2` (research R7), and a new `acl.j2` written against the C2 fixture.
-- [ ] T039 [US1] In packages/executor/snapl_executor/gnmi/renderer.py, render `acl.j2` when either ACL list is non-empty, merge it under `acl`, and add the four guards.
-- [ ] T040 [US1] Run `uv run pytest tests/unit/test_orchestrator/test_vendor_seams.py -q`. Vendor terms stay in the template, the adapter and the field-map path templates only.
+- [x] T035 [US1] Add `AclEntry` and `AclBinding`, and `DesiredState.acl_entries` and `acl_bindings`, to packages/intent/snapl_intent/models.py.
+- [x] T036 [US1] Add `"/acl"` to `DRIFT_PATHS`, and normalize entries and bindings per data-model §4, in packages/orchestrator/snapl_orchestrator/adapters/srlinux.py. Emit `"accept+drop"` if both action cases are ever present.
+- [x] T037 [US1] Add the `acl_entry` and `acl_binding` kinds, with C1's protected names, to `ENTITY_FIELD_MAP`, and add both to the forward and undesired passes of `diff_desired_vs_actual` in packages/observability/snapl_observability/structural/diff.py.
+- [x] T038 [US1] Create packages/executor/snapl_executor/templates/site_edge/ with copies of dcfabric's `interfaces.j2`, `bgp.j2` and `routing_policy.j2` (research R7), and a new `acl.j2` written against the C2 fixture.
+- [x] T039 [US1] In packages/executor/snapl_executor/gnmi/renderer.py, render `acl.j2` when either ACL list is non-empty, merge it under `acl`, and add the four guards.
+- [x] T040 [US1] Run `uv run pytest tests/unit/test_orchestrator/test_vendor_seams.py -q`. Vendor terms stay in the template, the adapter and the field-map path templates only.
 
 **Checkpoint**: offline, the ACL makes the full trip from intent to device payload and back to a clean diff. dcfabric is unchanged.
 
@@ -212,12 +212,12 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T041 [P] [US2] In tests/unit/test_observability/test_diff.py, site_edge intent against normalized C3 gives `…/entry[sequence-id=20]/{action,source_prefix,destination_prefix,description}` with the desired value and `actual=None`, none undesired, and the report is `DRIFTED`.
-- [ ] T042 [P] [US2] In tests/unit/test_executor/test_renderer.py, the payload for the same intent still contains entry 20 in full, so a reconcile's merge re-creates it (research R10, C3).
+- [x] T041 [P] [US2] In tests/unit/test_observability/test_diff.py, site_edge intent against normalized C3 gives `…/entry[sequence-id=20]/{action,source_prefix,destination_prefix,description}` with the desired value and `actual=None`, none undesired, and the report is `DRIFTED`.
+- [x] T042 [P] [US2] In tests/unit/test_executor/test_renderer.py, the payload for the same intent still contains entry 20 in full, so a reconcile's merge re-creates it (research R10, C3).
 
 ### Implementation
 
-- [ ] T043 [US2] Make T041 and T042 pass if Phase 3 has not already, without touching the reconcile workflow (contracts C-6).
+- [x] T043 [US2] Make T041 and T042 pass if Phase 3 has not already, without touching the reconcile workflow (contracts C-6).
 
 **Checkpoint**: US2 is detected and healable offline. The live run is in PR I.
 
@@ -229,15 +229,15 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T044 [P] [US3] In tests/unit/test_observability/test_diff.py, against normalized C5 `action-flipped`: one item, `entry[sequence-id=20]/action`, desired `drop`, actual `accept`. Against `action-flipped-applied`: no items (merge healed it, C5).
-- [ ] T045 [P] [US3] A destination prefix widened by hand (C2 fixture with entry 10's prefix edited, labelled as derived in the test) gives one item, `entry[sequence-id=10]/destination_prefix`, with both values.
-- [ ] T046 [P] [US3] Against normalized C6 `binding-removed`: `/acl/interface[interface-id=ethernet-1/3.0]/acl_name` desired `ot-ingress`, actual `None`. Against `binding-moved`: the same OT binding is clean, and `ethernet-1/2.0`'s binding is `undesired=True`.
-- [ ] T047 [P] [US3] In tests/unit/test_orchestrator/adapters/test_srlinux.py, an entry with both action cases normalizes to `"accept+drop"` and diffs as drift (data-model §4).
+- [x] T044 [P] [US3] In tests/unit/test_observability/test_diff.py, against normalized C5 `action-flipped`: one item, `entry[sequence-id=20]/action`, desired `drop`, actual `accept`. Against `action-flipped-applied`: no items (merge healed it, C5).
+- [x] T045 [P] [US3] A destination prefix widened by hand (C2 fixture with entry 10's prefix edited, labelled as derived in the test) gives one item, `entry[sequence-id=10]/destination_prefix`, with both values.
+- [x] T046 [P] [US3] Against normalized C6 `binding-removed`: `/acl/interface[interface-id=ethernet-1/3.0]/acl_name` desired `ot-ingress`, actual `None`. Against `binding-moved`: the same OT binding is clean, and `ethernet-1/2.0`'s binding is `undesired=True`.
+- [x] T047 [P] [US3] In tests/unit/test_orchestrator/adapters/test_srlinux.py, an entry with both action cases normalizes to `"accept+drop"` and diffs as drift (data-model §4).
 
 ### Implementation
 
-- [ ] T048 [US3] Make T044 to T047 pass if Phase 3 has not already.
-- [ ] T049 [US3] Add the PR E changelog fragment.
+- [x] T048 [US3] Make T044 to T047 pass if Phase 3 has not already.
+- [x] T049 [US3] Add the PR E changelog fragment.
 
 **Checkpoint**: every in-place weakening of US3 is named offline.
 

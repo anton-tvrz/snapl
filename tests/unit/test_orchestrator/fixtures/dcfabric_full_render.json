@@ -1,0 +1,151 @@
+{
+  "interface": [
+    {
+      "name": "ethernet-1/1",
+      "admin-state": "enable",
+      "mtu": 9214,
+      "description": "to leaf-01:ethernet-1/49",
+      "subinterface": [
+        {
+          "index": 0,
+          "admin-state": "enable",
+          "ipv4": {
+            "admin-state": "enable",
+            "address": [
+              {
+                "ip-prefix": "10.10.1.0/31"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ethernet-1/10",
+      "admin-state": "enable",
+      "mtu": 9214,
+      "description": "l2 access"
+    },
+    {
+      "name": "ethernet-1/11",
+      "admin-state": "disable"
+    },
+    {
+      "name": "lo0",
+      "admin-state": "enable",
+      "description": "Router ID spine-01",
+      "subinterface": [
+        {
+          "index": 0,
+          "admin-state": "enable",
+          "ipv4": {
+            "admin-state": "enable",
+            "address": [
+              {
+                "ip-prefix": "10.1.0.1/32"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "network-instance": [
+    {
+      "name": "default",
+      "interface": [
+        {
+          "name": "ethernet-1/1.0"
+        },
+        {
+          "name": "lo0.0"
+        }
+      ],
+      "protocols": {
+        "bgp": {
+          "admin-state": "enable",
+          "autonomous-system": 65000,
+          "router-id": "10.1.0.1",
+          "afi-safi": [
+            {
+              "afi-safi-name": "ipv4-unicast",
+              "admin-state": "enable"
+            }
+          ],
+          "group": [
+            {
+              "group-name": "underlay-ipv4",
+              "admin-state": "enable"
+            }
+          ],
+          "neighbor": [
+            {
+              "peer-address": "10.10.1.1",
+              "peer-as": 65001,
+              "admin-state": "enable",
+              "peer-group": "underlay-ipv4",
+              "export-policy": [
+                "underlay-loopbacks"
+              ],
+              "import-policy": [
+                "underlay-loopbacks"
+              ]
+            },
+            {
+              "peer-address": "10.10.2.1",
+              "peer-as": 65002,
+              "admin-state": "disable",
+              "import-policy": [
+                "accept-all"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "routing-policy": {
+    "prefix-set": [
+      {
+        "name": "underlay-loopbacks",
+        "prefix": [
+          {
+            "ip-prefix": "10.1.0.0/24",
+            "mask-length-range": "32..32"
+          },
+          {
+            "ip-prefix": "10.2.0.0/24",
+            "mask-length-range": "exact"
+          }
+        ]
+      }
+    ],
+    "policy": [
+      {
+        "name": "underlay-loopbacks",
+        "default-action": {
+          "policy-result": "reject"
+        },
+        "statement": [
+          {
+            "name": "accept",
+            "match": {
+              "prefix": {
+                "prefix-set": "underlay-loopbacks"
+              }
+            },
+            "action": {
+              "policy-result": "accept"
+            }
+          }
+        ]
+      },
+      {
+        "name": "accept-all",
+        "default-action": {
+          "policy-result": "accept"
+        }
+      }
+    ]
+  }
+}

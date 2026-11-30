@@ -124,6 +124,56 @@ class RoutingPolicy(BaseModel):
         return sorted(_prefix_match(entry) for entry in value)
 
 
+def _ipv4_network(value: str | None) -> str | None:
+    """An IPv4 network written as the device writes it, or ``None`` for "unset"."""
+    if value is None:
+        return None
+    if "/" not in value:
+        raise ValueError(f"{value!r}: write the prefix length, e.g. '{value}/32'")
+    return str(ipaddress.IPv4Network(value, strict=True))
+
+
+class AclEntry(BaseModel):
+    """One entry of an IPv4 interface ACL (spec 008).
+
+    An entry exists because somebody wrote it: a sequence in a named list, an
+    action, and the source and destination it matches. "Any" is written as
+    ``0.0.0.0/0``, which the device keeps as written, so weakening a match in
+    place is a value change a merge can undo (research R2).
+    """
+
+    model_config = ConfigDict(frozen=False, extra="forbid")
+
+    id: UUID
+    device_id: UUID
+    acl_name: str
+    sequence: int = Field(gt=0)
+    action: Literal["accept", "drop"]
+    source_prefix: str | None = None
+    destination_prefix: str | None = None
+    description: str | None = None
+
+    @field_validator("source_prefix", "destination_prefix")
+    @classmethod
+    def _check_prefix(cls, value: str | None) -> str | None:
+        return _ipv4_network(value)
+
+
+class AclBinding(BaseModel):
+    """An ACL applied to an interface's ingress traffic (spec 008).
+
+    It has no Source of Truth id of its own: it is the interface's
+    ``ingress_acl`` relationship, which the store derives.
+    """
+
+    model_config = ConfigDict(frozen=False, extra="forbid")
+
+    device_id: UUID
+    interface: str
+    """The interface's name, as in ``Interface.name`` (``ethernet-1/3``)."""
+    acl_name: str
+
+
 class DesiredState(BaseModel):
     """The complete intended configuration for a single device."""
 
@@ -134,6 +184,8 @@ class DesiredState(BaseModel):
     bgp_sessions: list[BGPSession] = Field(default_factory=list)
     routing_policies: list[RoutingPolicy] = Field(default_factory=list)
     """The policies this device's sessions name, and only those."""
+    acl_entries: list[AclEntry] = Field(default_factory=list)
+    acl_bindings: list[AclBinding] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
