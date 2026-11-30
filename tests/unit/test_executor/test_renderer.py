@@ -340,3 +340,222 @@ class TestConfigRendererRoutingPolicy:
             ConfigRenderer(use_case="dcfabric").render(dcfabric_desired_state)
 
         assert "nowhere" in ConfigRenderer(use_case="dcfabric").render_safe(dcfabric_desired_state)[RENDER_ERROR_KEY]
+
+
+# ---------------------------------------------------------------------------
+# site_edge: the ACL (spec 008, contracts C-2), against capture C2
+# ---------------------------------------------------------------------------
+
+_C2 = (
+    __import__("pathlib").Path(__file__).resolve().parents[1]
+    / "test_orchestrator"
+    / "fixtures"
+    / "srlinux_v26_3_1_acl_applied.json"
+)
+
+
+def _site_edge_state(*, entries=None, bindings=None, interfaces=None):
+    """site-edge-01 with the rule dev/scripts/site_edge_capture.cli wrote for capture C2."""
+    from snapl_intent.models import AclBinding, AclEntry, DesiredState, Device, Interface
+
+    dev_id = uuid4()
+    device = Device(id=dev_id, name="site-edge-01", management_address="10.0.0.1", role="edge", use_case="site_edge")
+    if interfaces is None:
+        interfaces = [
+            Interface(id=uuid4(), device_id=dev_id, name="ethernet-1/2", ip_address="10.40.10.1", prefix_length=24),
+            Interface(id=uuid4(), device_id=dev_id, name="ethernet-1/3", ip_address="10.40.20.1", prefix_length=24),
+        ]
+    if entries is None:
+        entries = [
+            AclEntry(
+                id=uuid4(),
+                device_id=dev_id,
+                acl_name="ot-ingress",
+                sequence=20,
+                action="drop",
+                source_prefix="0.0.0.0/0",
+                destination_prefix="0.0.0.0/0",
+                description="deny OT to anything else",
+            ),
+            AclEntry(
+                id=uuid4(),
+                device_id=dev_id,
+                acl_name="ot-ingress",
+                sequence=10,
+                action="accept",
+                source_prefix="10.40.20.0/24",
+                destination_prefix="10.50.10.0/24",
+                description="OT to historian",
+            ),
+        ]
+    if bindings is None:
+        bindings = [AclBinding(device_id=dev_id, interface="ethernet-1/3", acl_name="ot-ingress")]
+    return DesiredState(device=device, interfaces=interfaces, acl_entries=entries, acl_bindings=bindings)
+
+
+def _subset_of(rendered, captured) -> bool:
+    """Whether every key and value rendered is in the capture (which adds device defaults and state)."""
+    if isinstance(rendered, dict):
+        return isinstance(captured, dict) and all(
+            k in captured and _subset_of(v, captured[k]) for k, v in rendered.items()
+        )
+    if isinstance(rendered, list):
+        return (
+            isinstance(captured, list)
+            and len(rendered) == len(captured)
+            and all(_subset_of(r, c) for r, c in zip(rendered, captured, strict=True))
+        )
+    return rendered == captured
+
+
+class TestConfigRendererAcl:
+    def test_the_rule_renders_as_sr_linux_holds_it(self):
+        import json
+
+        payload = ConfigRenderer(use_case="site_edge").render(_site_edge_state())
+        acl = payload["acl"]
+
+        assert acl == {
+            "acl-filter": [
+                {
+                    "name": "ot-ingress",
+                    "type": "ipv4",
+                    "entry": [
+                        {
+                            "sequence-id": 10,
+                            "description": "OT to historian",
+                            "match": {
+                                "ipv4": {
+                                    "source-ip": {"prefix": "10.40.20.0/24"},
+                                    "destination-ip": {"prefix": "10.50.10.0/24"},
+                                }
+                            },
+                            "action": {"accept": {}},
+                        },
+                        {
+                            "sequence-id": 20,
+                            "description": "deny OT to anything else",
+                            "match": {
+                                "ipv4": {
+                                    "source-ip": {"prefix": "0.0.0.0/0"},
+                                    "destination-ip": {"prefix": "0.0.0.0/0"},
+                                }
+                            },
+                            "action": {"drop": {}},
+                        },
+                    ],
+                }
+            ],
+            "interface": [
+                {
+                    "interface-id": "ethernet-1/3.0",
+                    "interface-ref": {"interface": "ethernet-1/3", "subinterface": 0},
+                    "input": {"acl-filter": [{"name": "ot-ingress", "type": "ipv4"}]},
+                }
+            ],
+        }
+        # Every rendered key and value is one the device held after the hand config (C2).
+        captured = json.loads(_C2.read_text())["/acl"]
+        ours = [f for f in captured["acl-filter"] if f["name"] == "ot-ingress"]
+        assert _subset_of(acl["acl-filter"], ours)
+        assert _subset_of(acl["interface"], captured["interface"])
+
+    def test_entries_are_grouped_by_list_in_sequence_order(self):
+        from snapl_intent.models import AclEntry
+
+        dev = uuid4()
+
+        def entry(name, seq):
+            return AclEntry(id=uuid4(), device_id=dev, acl_name=name, sequence=seq, action="accept")
+
+        state = _site_edge_state(entries=[entry("b", 30), entry("a", 20), entry("b", 5), entry("a", 10)], bindings=[])
+        filters = ConfigRenderer(use_case="site_edge").render(state)["acl"]["acl-filter"]
+
+        assert [(f["name"], [e["sequence-id"] for e in f["entry"]]) for f in filters] == [
+            ("a", [10, 20]),
+            ("b", [5, 30]),
+        ]
+        assert "interface" not in ConfigRenderer(use_case="site_edge").render(state)["acl"]
+
+    def test_an_entry_without_prefixes_or_description_renders_only_what_is_set(self):
+        from snapl_intent.models import AclEntry
+
+        state = _site_edge_state(
+            entries=[
+                AclEntry(
+                    id=uuid4(), device_id=uuid4(), acl_name="a", sequence=5, action="accept", source_prefix="10.0.0.0/8"
+                )
+            ],
+            bindings=[],
+        )
+        [only] = ConfigRenderer(use_case="site_edge").render(state)["acl"]["acl-filter"][0]["entry"]
+        assert only == {
+            "sequence-id": 5,
+            "match": {"ipv4": {"source-ip": {"prefix": "10.0.0.0/8"}}},
+            "action": {"accept": {}},
+        }
+
+    def test_a_deleted_deny_is_still_in_the_payload_so_a_merge_recreates_it(self):
+        """US2 (C3): the payload always carries every entry of intent in full."""
+        payload = ConfigRenderer(use_case="site_edge").render(_site_edge_state())
+        entries = {e["sequence-id"]: e for e in payload["acl"]["acl-filter"][0]["entry"]}
+        assert entries[20]["action"] == {"drop": {}}
+        assert entries[20]["match"]["ipv4"]["source-ip"] == {"prefix": "0.0.0.0/0"}
+        assert entries[20]["description"] == "deny OT to anything else"
+
+    def test_a_site_edge_device_without_acl_intent_renders_no_acl(self):
+        payload = ConfigRenderer(use_case="site_edge").render(_site_edge_state(entries=[], bindings=[]))
+        assert "acl" not in payload
+
+    def test_a_dcfabric_device_renders_no_acl(self, dcfabric_desired_state):
+        assert "acl" not in ConfigRenderer(use_case="dcfabric").render(dcfabric_desired_state)
+
+
+class TestConfigRendererAclGuards:
+    """Each guard names the problem before any Set (contracts C-2), as for #72."""
+
+    def _refused(self, state, *, use_case="site_edge", match):
+        renderer = ConfigRenderer(use_case=use_case)
+        with pytest.raises(TemplateError, match=match):
+            renderer.render(state)
+        error = renderer.render_safe(state)
+        assert list(error) == [RENDER_ERROR_KEY]
+
+    def test_a_duplicate_sequence_in_one_list_is_refused(self):
+        from snapl_intent.models import AclEntry
+
+        dev = uuid4()
+        twice = [
+            AclEntry(id=uuid4(), device_id=dev, acl_name="ot-ingress", sequence=10, action=a)
+            for a in ("accept", "drop")
+        ]
+        self._refused(_site_edge_state(entries=twice, bindings=[]), match=r"ot-ingress.*10")
+
+    def test_the_same_sequence_in_two_lists_is_fine(self):
+        from snapl_intent.models import AclEntry
+
+        dev = uuid4()
+        entries = [AclEntry(id=uuid4(), device_id=dev, acl_name=n, sequence=10, action="accept") for n in ("a", "b")]
+        assert (
+            len(
+                ConfigRenderer(use_case="site_edge").render(_site_edge_state(entries=entries, bindings=[]))["acl"][
+                    "acl-filter"
+                ]
+            )
+            == 2
+        )
+
+    def test_a_binding_to_an_undeclared_acl_is_refused(self):
+        from snapl_intent.models import AclBinding
+
+        stray = [AclBinding(device_id=uuid4(), interface="ethernet-1/3", acl_name="no-such-acl")]
+        self._refused(_site_edge_state(bindings=stray), match="no-such-acl")
+
+    def test_a_binding_on_an_interface_absent_from_intent_is_refused(self):
+        from snapl_intent.models import AclBinding
+
+        stray = [AclBinding(device_id=uuid4(), interface="ethernet-1/9", acl_name="ot-ingress")]
+        self._refused(_site_edge_state(bindings=stray), match="ethernet-1/9")
+
+    def test_acl_intent_for_a_use_case_without_an_acl_template_is_refused(self):
+        self._refused(_site_edge_state(), use_case="dcfabric", match="acl.j2")

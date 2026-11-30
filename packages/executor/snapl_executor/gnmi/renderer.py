@@ -7,13 +7,14 @@ Each template renders one entity type; renderer merges them into one payload.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError
+from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError, TemplateNotFound
 
 if TYPE_CHECKING:
-    from snapl_intent.models import DesiredState
+    from snapl_intent.models import AclEntry, DesiredState
 
 _TEMPLATES_ROOT = Path(__file__).resolve().parent.parent / "templates"
 
@@ -34,6 +35,36 @@ def _select_router_id(desired: DesiredState) -> str:
         if iface.name.lower().startswith("lo") and iface.ip_address:
             return str(iface.ip_address)
     return str(desired.device.management_address)
+
+
+@dataclass(frozen=True)
+class _AclFilter:
+    name: str
+    entries: list[AclEntry]
+
+
+def _check_acls(desired: DesiredState) -> list[_AclFilter]:
+    """The ACL intent grouped by list, each in sequence order, once it is known to deploy.
+
+    Each problem the device would answer with an opaque refusal of the whole
+    Set is named here instead, before any Set (spec 008 contracts C-2, as #72).
+    """
+    by_name: dict[str, dict[int, AclEntry]] = {}
+    for entry in desired.acl_entries:
+        entries = by_name.setdefault(entry.acl_name, {})
+        if entry.sequence in entries:
+            raise TemplateError(f"ACL {entry.acl_name!r}: sequence {entry.sequence} appears twice")
+        entries[entry.sequence] = entry
+    interfaces = {iface.name for iface in desired.interfaces}
+    for binding in desired.acl_bindings:
+        if binding.acl_name not in by_name:
+            raise TemplateError(f"binding on {binding.interface!r}: ACL {binding.acl_name!r} has no entries in intent")
+        if binding.interface not in interfaces:
+            raise TemplateError(
+                f"binding of {binding.acl_name!r}: interface {binding.interface!r} is not in intent,"
+                " so it has no subinterface to bind to"
+            )
+    return [_AclFilter(name, [entries[seq] for seq in sorted(entries)]) for name, entries in sorted(by_name.items())]
 
 
 class ConfigRenderer:
@@ -69,12 +100,16 @@ class ConfigRenderer:
                 if name and name not in held:
                     raise TemplateError(f"session to {session.peer_address}: policy {name!r} is not in intent")
 
+        acl_filters = _check_acls(desired)
+
         ctx = {
             "device": desired.device,
             "interfaces": desired.interfaces,
             "sessions": desired.bgp_sessions,
             "policies": desired.routing_policies,
             "router_id": _select_router_id(desired),
+            "acl_filters": acl_filters,
+            "acl_bindings": sorted(desired.acl_bindings, key=lambda binding: binding.interface),
         }
 
         ifaces_raw: list[dict] = json.loads(self._env.get_template("interfaces.j2").render(**ctx))
@@ -97,7 +132,17 @@ class ConfigRenderer:
             payload["network-instance"] = [instance]
         if desired.routing_policies:
             payload["routing-policy"] = json.loads(self._env.get_template("routing_policy.j2").render(**ctx))
+        if desired.acl_entries or desired.acl_bindings:
+            payload["acl"] = json.loads(self._acl_template().render(**ctx))
         return payload
+
+    def _acl_template(self) -> Any:
+        try:
+            return self._env.get_template("acl.j2")
+        except TemplateNotFound as exc:
+            raise TemplateError(
+                f"use case {self.use_case!r} has ACL intent but no acl.j2 template to render it"
+            ) from exc
 
     def render_safe(self, desired: DesiredState) -> dict[str, Any]:
         """Render without raising — returns {_render_error: msg} on failure."""

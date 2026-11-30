@@ -9,6 +9,9 @@ keyed by **per-entity paths** with **flat snake_case field dicts**:
   → ``{"peer_address", "peer_asn", "peer_group", "enabled", "export_policy", "import_policy"}``
 - ``/routing-policy/policy[name=underlay-loopbacks]``
   → ``{"name", "accept_prefixes", "default_action"}`` (#317)
+- ``/acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=20]``
+  → ``{"acl_name", "sequence", "action", "source_prefix", "destination_prefix", "description"}``
+- ``/acl/interface[interface-id=ethernet-1/3.0]`` → ``{"interface", "acl_name"}`` (spec 008)
 
 The Collector returns the opposite: raw SR Linux ``json_ietf`` values keyed by the
 requested container paths (``/interface`` → ``{"srl_nokia-interfaces:interface": [...]}``),
@@ -29,6 +32,7 @@ DRIFT_PATHS: tuple[str, ...] = (
     "/network-instance[name=default]/protocols/bgp",
     "/network-instance[name=default]/interface",
     "/routing-policy",
+    "/acl",
 )
 
 _BGP_PATH = "/network-instance[name=default]/protocols/bgp"
@@ -176,6 +180,59 @@ def _normalize_policy(policy: dict[str, Any], sets: dict[str, list[str]]) -> dic
     }
 
 
+def _normalize_acl_entry(acl_name: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """One IPv4 filter entry, as captured on v26.3.1 (spec 008 C2).
+
+    ``action`` is the name of the choice case present. The device adds a ``log``
+    leaf beside it, which is not a case. Both cases at once never equals intent,
+    so it shows as drift instead of being hidden (data-model §4).
+    """
+    cases = sorted(_local_name(key) for key in (_get_local(entry, "action") or {}) if _local_name(key) != "log")
+    ipv4 = _get_local(_get_local(entry, "match"), "ipv4")
+    return {
+        "acl_name": acl_name,
+        "sequence": _get_local(entry, "sequence-id"),
+        "action": "+".join(cases) if cases else None,
+        "source_prefix": _get_local(_get_local(ipv4, "source-ip"), "prefix"),
+        "destination_prefix": _get_local(_get_local(ipv4, "destination-ip"), "prefix"),
+        "description": _get_local(entry, "description"),
+    }
+
+
+def _ingress_ipv4_filter(binding: dict[str, Any]) -> str | None:
+    """The name of a binding's IPv4 input filter. Egress filters are not read in the first cut."""
+    for ref in _get_local(_get_local(binding, "input"), "acl-filter", []) or []:
+        if _get_local(ref, "type") == "ipv4":
+            name = _get_local(ref, "name")
+            return str(name) if name is not None else None
+    return None
+
+
+def _normalize_acl(container: Any, out: dict[str, Any]) -> None:
+    """IPv4 filter entries and ingress bindings under ``/acl`` (spec 008, captures C1 to C6).
+
+    Bindings are a list directly under ``acl``, keyed by ``interface-id``. The
+    factory ``cpm`` filter shares the filter list; the field map protects it.
+    """
+    acl = _get_local(container, "acl", container)
+    for acl_filter in _get_local(acl, "acl-filter", []) or []:
+        name = _get_local(acl_filter, "name")
+        if name is None or _get_local(acl_filter, "type") != "ipv4":
+            continue
+        for entry in _get_local(acl_filter, "entry", []) or []:
+            sequence = _get_local(entry, "sequence-id")
+            if sequence is not None:
+                path = f"/acl/acl-filter[name={name}][type=ipv4]/entry[sequence-id={sequence}]"
+                out[path] = _normalize_acl_entry(name, entry)
+    for binding in _get_local(acl, "interface", []) or []:
+        interface_id = _get_local(binding, "interface-id")
+        acl_name = _ingress_ipv4_filter(binding)
+        if interface_id is None or acl_name is None:
+            continue
+        interface = _get_local(_get_local(binding, "interface-ref"), "interface")
+        out[f"/acl/interface[interface-id={interface_id}]"] = {"interface": interface, "acl_name": acl_name}
+
+
 def normalize_srlinux_state(data: dict[str, Any]) -> dict[str, Any]:
     """Translate collector output into the structural-diff ``actual_data`` shape.
 
@@ -211,5 +268,7 @@ def normalize_srlinux_state(data: dict[str, Any]) -> dict[str, Any]:
         name = _get_local(policy, "name")
         if name is not None:
             out[f"/routing-policy/policy[name={name}]"] = _normalize_policy(policy, sets)
+
+    _normalize_acl(data.get("/acl"), out)
 
     return out

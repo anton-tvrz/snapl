@@ -10,14 +10,18 @@ interfaces (the node also binds ethernet-1/3.0 and ethernet-1/4.0).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from snapl_intent.models import BGPSession, DesiredState, Device, Interface
-from snapl_observability.structural.diff import diff_desired_vs_actual
+from snapl_collector.models import CollectResult
+from snapl_intent.models import AclBinding, AclEntry, BGPSession, DesiredState, Device, Interface
+from snapl_observability.models import DriftStatus
+from snapl_observability.structural.diff import ENTITY_FIELD_MAP, diff_desired_vs_actual
+from snapl_observability.structural.observer import StructuralObserver
 from snapl_orchestrator.adapters.srlinux import DRIFT_PATHS, normalize_srlinux_state
 
 pytestmark = pytest.mark.unit
@@ -505,3 +509,227 @@ def test_a_default_filled_statement_with_a_real_second_condition_shows_as_itself
     out = normalize_srlinux_state({"/routing-policy": container})
 
     assert out[_POLICY_PATH]["accept_prefixes"] == ["statement accept"]
+
+
+# ---------------------------------------------------------------------------
+# ACL entries and bindings (spec 008, data-model §4), against the PR D captures
+# ---------------------------------------------------------------------------
+
+_FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+_OT = "/acl/acl-filter[name=ot-ingress][type=ipv4]"
+
+
+def _acl_capture(case: str) -> dict:
+    """One /acl capture from site-edge-01 (or a dcfabric leaf), as the collector returned it."""
+    return json.loads((_FIXTURES / f"srlinux_v26_3_1_acl_{case}.json").read_text())
+
+
+def _acl_keys(normalized: dict) -> dict:
+    return {path: fields for path, fields in normalized.items() if path.startswith("/acl")}
+
+
+def test_drift_paths_collect_the_acls() -> None:
+    assert "/acl" in DRIFT_PATHS
+
+
+@pytest.mark.parametrize("case", ["baseline", "dcfabric_leaf_baseline"])
+def test_a_factory_acl_normalizes_to_protected_entries_only(case: str) -> None:
+    """C1: the factory ``cpm`` filter shares the list, so it is emitted and protected by name."""
+    protected = ENTITY_FIELD_MAP["acl_entry"]["protected"]
+    acl = _acl_keys(normalize_srlinux_state(_acl_capture(case)))
+
+    assert acl, "the factory cpm filter is expected in the capture"
+    assert all(fields["acl_name"] in protected for fields in acl.values())
+    assert not any(path.startswith("/acl/interface[") for path in acl)
+
+
+def test_only_ipv4_filters_are_normalized() -> None:
+    """cpm comes as type ipv4 and type ipv6 (C1); the first cut reads IPv4 only."""
+    acl = _acl_keys(normalize_srlinux_state(_acl_capture("baseline")))
+    assert acl
+    assert all("[type=ipv4]" in path for path in acl)
+
+
+def test_the_applied_rule_normalizes_to_its_entries_and_binding() -> None:
+    acl = _acl_keys(normalize_srlinux_state(_acl_capture("applied")))
+    ours = {path: fields for path, fields in acl.items() if "cpm" not in path}
+
+    assert ours == {
+        f"{_OT}/entry[sequence-id=10]": {
+            "acl_name": "ot-ingress",
+            "sequence": 10,
+            "action": "accept",
+            "source_prefix": "10.40.20.0/24",
+            "destination_prefix": "10.50.10.0/24",
+            "description": "OT to historian",
+        },
+        f"{_OT}/entry[sequence-id=20]": {
+            "acl_name": "ot-ingress",
+            "sequence": 20,
+            "action": "drop",
+            "source_prefix": "0.0.0.0/0",
+            "destination_prefix": "0.0.0.0/0",
+            "description": "deny OT to anything else",
+        },
+        "/acl/interface[interface-id=ethernet-1/3.0]": {"interface": "ethernet-1/3", "acl_name": "ot-ingress"},
+    }
+
+
+def _acl_container(*, filters: list | None = None, interfaces: list | None = None) -> dict:
+    container: dict = {"acl-filter": filters or []}
+    if interfaces is not None:
+        container["interface"] = interfaces
+    return {"/acl": container}
+
+
+def _ot_entry(sequence: int, action: dict, **match: str) -> dict:
+    ipv4 = {f"{side}-ip": {"prefix": prefix} for side, prefix in match.items()}
+    return {"sequence-id": sequence, "match": {"ipv4": ipv4}, "action": action}
+
+
+def test_an_entry_with_no_prefix_normalizes_to_none() -> None:
+    data = _acl_container(filters=[{"name": "a", "type": "ipv4", "entry": [_ot_entry(5, {"accept": {}})]}])
+    fields = normalize_srlinux_state(data)["/acl/acl-filter[name=a][type=ipv4]/entry[sequence-id=5]"]
+    assert fields["source_prefix"] is None
+    assert fields["destination_prefix"] is None
+    assert fields["description"] is None
+
+
+def test_a_binding_with_only_an_egress_filter_is_not_emitted() -> None:
+    """The first cut reads ingress bindings only (spec Edge Cases)."""
+    egress = {
+        "interface-id": "ethernet-1/2.0",
+        "interface-ref": {"interface": "ethernet-1/2", "subinterface": 0},
+        "output": {"acl-filter": [{"name": "ot-ingress", "type": "ipv4"}]},
+    }
+    assert _acl_keys(normalize_srlinux_state(_acl_container(interfaces=[egress]))) == {}
+
+
+def test_a_binding_reads_its_ipv4_input_filter() -> None:
+    both = {
+        "interface-id": "ethernet-1/2.0",
+        "interface-ref": {"interface": "ethernet-1/2", "subinterface": 0},
+        "input": {"acl-filter": [{"name": "v6-in", "type": "ipv6"}, {"name": "v4-in", "type": "ipv4"}]},
+        "output": {"acl-filter": [{"name": "v4-out", "type": "ipv4"}]},
+    }
+    acl = _acl_keys(normalize_srlinux_state(_acl_container(interfaces=[both])))
+    assert acl == {"/acl/interface[interface-id=ethernet-1/2.0]": {"interface": "ethernet-1/2", "acl_name": "v4-in"}}
+
+
+def _site_edge_desired() -> DesiredState:
+    """The rule as dev/scripts/site_edge_capture.cli writes it, as intent."""
+    dev_id = uuid4()
+    device = Device(id=dev_id, name="site-edge-01", management_address="10.0.0.1", role="edge", use_case="site_edge")
+    entries = [
+        AclEntry(
+            id=uuid4(),
+            device_id=dev_id,
+            acl_name="ot-ingress",
+            sequence=10,
+            action="accept",
+            source_prefix="10.40.20.0/24",
+            destination_prefix="10.50.10.0/24",
+            description="OT to historian",
+        ),
+        AclEntry(
+            id=uuid4(),
+            device_id=dev_id,
+            acl_name="ot-ingress",
+            sequence=20,
+            action="drop",
+            source_prefix="0.0.0.0/0",
+            destination_prefix="0.0.0.0/0",
+            description="deny OT to anything else",
+        ),
+    ]
+    binding = AclBinding(device_id=dev_id, interface="ethernet-1/3", acl_name="ot-ingress")
+    return DesiredState(device=device, acl_entries=entries, acl_bindings=[binding])
+
+
+def test_an_entry_with_both_action_cases_normalizes_to_both_and_is_drift() -> None:
+    """C5 never produced it, but if a device ever holds both cases it must not hide (data-model §4)."""
+    data = _acl_capture("applied")
+    for acl in data["/acl"]["acl-filter"]:
+        if acl["name"] == "ot-ingress":
+            for entry in acl["entry"]:
+                if entry["sequence-id"] == 20:
+                    entry["action"] = {"log": False, "accept": {}, "drop": {}}  # derived from C2, not captured
+    actual = normalize_srlinux_state(data)
+    assert actual[f"{_OT}/entry[sequence-id=20]"]["action"] == "accept+drop"
+
+    items = diff_desired_vs_actual(_site_edge_desired(), actual)
+    acl_items = [i for i in items if i.path.startswith("/acl") and "cpm" not in i.path]
+    assert [(i.path, i.desired, i.actual) for i in acl_items] == [
+        (f"{_OT}/entry[sequence-id=20]/action", "drop", "accept+drop")
+    ]
+
+
+# The user-story arcs against the captures: each case normalized and diffed
+# against the rule as intent (spec 008 T041, T044, T046; C4 for PR G).
+
+
+def _acl_diff(case: str) -> list:
+    items = diff_desired_vs_actual(_site_edge_desired(), normalize_srlinux_state(_acl_capture(case)))
+    return [(i.path, i.desired, i.actual, i.undesired) for i in items]
+
+
+@pytest.mark.parametrize("case", ["applied", "action-flipped-applied"])
+def test_the_rule_as_written_and_the_rule_merged_back_are_clean(case: str) -> None:
+    """C2, and C5 after a merge at / restored drop: the factory cpm filter never shows."""
+    assert _acl_diff(case) == []
+
+
+@pytest.mark.parametrize("case", ["baseline", "dcfabric_leaf_baseline"])
+def test_a_factory_acl_gives_no_drift_on_a_device_without_acl_intent(case: str) -> None:
+    bare = DesiredState(device=_site_edge_desired().device)
+    assert diff_desired_vs_actual(bare, normalize_srlinux_state(_acl_capture(case))) == []
+
+
+def test_a_deny_deleted_by_hand_is_drift_on_each_of_its_fields() -> None:
+    """US2 against C3: the entry is absent, so every field reads None. Nothing is undesired."""
+    entry = f"{_OT}/entry[sequence-id=20]"
+    assert _acl_diff("deny-deleted") == [
+        (f"{entry}/action", "drop", None, False),
+        (f"{entry}/source_prefix", "0.0.0.0/0", None, False),
+        (f"{entry}/destination_prefix", "0.0.0.0/0", None, False),
+        (f"{entry}/description", "deny OT to anything else", None, False),
+    ]
+
+    desired = _site_edge_desired()
+    collected = CollectResult(
+        device_id=desired.device.id,
+        device_name=desired.device.name,
+        success=True,
+        data=normalize_srlinux_state(_acl_capture("deny-deleted")),
+    )
+    report = asyncio.run(StructuralObserver().detect_drift(desired, collected))
+    assert report.status == DriftStatus.DRIFTED
+
+
+def test_an_action_flipped_by_hand_is_one_item() -> None:
+    """US3 against C5."""
+    assert _acl_diff("action-flipped") == [(f"{_OT}/entry[sequence-id=20]/action", "drop", "accept", False)]
+
+
+def test_a_removed_binding_is_drift() -> None:
+    """US3 against C6 binding-removed."""
+    assert _acl_diff("binding-removed") == [
+        ("/acl/interface[interface-id=ethernet-1/3.0]/acl_name", "ot-ingress", None, False)
+    ]
+
+
+def test_an_extra_binding_is_undesired_and_the_ot_binding_stays_clean() -> None:
+    """US3 against C6 binding-moved: the OT binding is still there."""
+    assert _acl_diff("binding-moved") == [
+        ("/acl/interface[interface-id=ethernet-1/2.0]/acl_name", None, "ot-ingress", True)
+    ]
+
+
+def test_an_inserted_permit_is_undesired_on_its_values() -> None:
+    """US4 against C4: what snapl remove will plan (PR G)."""
+    entry = f"{_OT}/entry[sequence-id=5]"
+    assert _acl_diff("permit-inserted") == [
+        (f"{entry}/action", None, "accept", True),
+        (f"{entry}/source_prefix", None, "0.0.0.0/0", True),
+        (f"{entry}/destination_prefix", None, "0.0.0.0/0", True),
+    ]

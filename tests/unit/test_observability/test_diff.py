@@ -582,3 +582,163 @@ class TestExtraAddressesOnIntentInterfaces:
         items = diff_desired_vs_actual(desired, actual)
 
         assert [item.undesired for item in items] == [False, True]
+
+
+# ---------------------------------------------------------------------------
+# ACL entries and bindings (spec 008, data-model §5). The normalized shapes are
+# the adapter's, pinned against the PR D captures in
+# tests/unit/test_orchestrator/adapters/test_srlinux.py.
+# ---------------------------------------------------------------------------
+
+_OT = "/acl/acl-filter[name=ot-ingress][type=ipv4]"
+_OT_BINDING = "/acl/interface[interface-id=ethernet-1/3.0]"
+
+
+def _site_edge_desired():
+    from snapl_intent.models import AclBinding, AclEntry, DesiredState, Device
+
+    dev_id = UUID("00000000-0000-0000-0000-000000000008")
+    device = Device(id=dev_id, name="site-edge-01", management_address="10.0.0.8", role="edge", use_case="site_edge")
+    entries = [
+        AclEntry(
+            id=uuid4(),
+            device_id=dev_id,
+            acl_name="ot-ingress",
+            sequence=10,
+            action="accept",
+            source_prefix="10.40.20.0/24",
+            destination_prefix="10.50.10.0/24",
+            description="OT to historian",
+        ),
+        AclEntry(
+            id=uuid4(),
+            device_id=dev_id,
+            acl_name="ot-ingress",
+            sequence=20,
+            action="drop",
+            source_prefix="0.0.0.0/0",
+            destination_prefix="0.0.0.0/0",
+            description="deny OT to anything else",
+        ),
+    ]
+    binding = AclBinding(device_id=dev_id, interface="ethernet-1/3", acl_name="ot-ingress")
+    return DesiredState(device=device, acl_entries=entries, acl_bindings=[binding])
+
+
+def _normalized_entry(acl_name, sequence, action, source, destination, description=None):
+    return {
+        "acl_name": acl_name,
+        "sequence": sequence,
+        "action": action,
+        "source_prefix": source,
+        "destination_prefix": destination,
+        "description": description,
+    }
+
+
+def _site_edge_actual():
+    """The rule as the adapter normalizes capture C2, with one factory cpm entry (C1)."""
+    return {
+        "/acl/acl-filter[name=cpm][type=ipv4]/entry[sequence-id=10]": _normalized_entry(
+            "cpm", 10, "accept", None, None, "Accept incoming ICMP unreachable messages"
+        ),
+        f"{_OT}/entry[sequence-id=10]": _normalized_entry(
+            "ot-ingress", 10, "accept", "10.40.20.0/24", "10.50.10.0/24", "OT to historian"
+        ),
+        f"{_OT}/entry[sequence-id=20]": _normalized_entry(
+            "ot-ingress", 20, "drop", "0.0.0.0/0", "0.0.0.0/0", "deny OT to anything else"
+        ),
+        _OT_BINDING: {"interface": "ethernet-1/3", "acl_name": "ot-ingress"},
+    }
+
+
+class TestAclKinds:
+    def test_the_map_keys_an_entry_by_list_and_sequence_and_a_binding_by_interface(self):
+        from snapl_observability.structural.diff import ENTITY_FIELD_MAP
+
+        entry = ENTITY_FIELD_MAP["acl_entry"]
+        assert entry["key_fields"] == ("acl_name", "sequence")
+        assert entry["path_template"] == "/acl/acl-filter[name={acl_name}][type=ipv4]/entry[sequence-id={sequence}]"
+        assert entry["fields"] == ["action", "source_prefix", "destination_prefix", "description"]
+        assert entry["value_fields"] == ("action", "source_prefix", "destination_prefix")
+        # C1: the factory filter shares the list and keeps the device reachable.
+        assert entry["protected"] == ("cpm",)
+
+        binding = ENTITY_FIELD_MAP["acl_binding"]
+        assert binding["key_fields"] == ("interface",)
+        assert binding["path_template"] == "/acl/interface[interface-id={interface}.0]"
+        assert binding["fields"] == ["acl_name"]
+        assert binding["value_fields"] == ("acl_name",)
+        # C1: the only factory binding is under /system, which no template matches.
+        assert binding["protected"] == ()
+
+    def test_the_rule_as_intent_wrote_it_is_clean(self):
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        assert diff_desired_vs_actual(_site_edge_desired(), _site_edge_actual()) == []
+
+    def test_the_factory_filter_is_never_undesired(self):
+        from snapl_intent.models import DesiredState
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        bare = DesiredState(device=_site_edge_desired().device)
+        cpm = {k: v for k, v in _site_edge_actual().items() if "name=cpm" in k}
+        assert diff_desired_vs_actual(bare, cpm) == []
+
+    def test_protection_names_the_filter_not_a_sequence(self):
+        """Protected matches an entry key's first field, the filter name (C1)."""
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        actual = _site_edge_actual()
+        actual["/acl/acl-filter[name=vendor][type=ipv4]/entry[sequence-id=10]"] = _normalized_entry(
+            "vendor", 10, "accept", "0.0.0.0/0", None
+        )
+        items = diff_desired_vs_actual(_site_edge_desired(), actual)
+        assert [(i.path, i.actual, i.undesired) for i in items] == [
+            ("/acl/acl-filter[name=vendor][type=ipv4]/entry[sequence-id=10]/action", "accept", True),
+            ("/acl/acl-filter[name=vendor][type=ipv4]/entry[sequence-id=10]/source_prefix", "0.0.0.0/0", True),
+        ]
+        assert all(i.entity_kind == "acl_entry" for i in items)
+
+    def test_a_binding_intent_never_asked_for_is_undesired(self):
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        actual = _site_edge_actual()
+        actual["/acl/interface[interface-id=ethernet-1/2.0]"] = {"interface": "ethernet-1/2", "acl_name": "ot-ingress"}
+        items = diff_desired_vs_actual(_site_edge_desired(), actual)
+        assert [(i.path, i.desired, i.actual, i.undesired, i.entity_kind) for i in items] == [
+            ("/acl/interface[interface-id=ethernet-1/2.0]/acl_name", None, "ot-ingress", True, "acl_binding")
+        ]
+
+    def test_a_destination_widened_by_hand_names_the_field(self):
+        """Derived from C2: entry 10's destination edited, not captured."""
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        actual = _site_edge_actual()
+        actual[f"{_OT}/entry[sequence-id=10]"]["destination_prefix"] = "10.50.0.0/16"
+        items = diff_desired_vs_actual(_site_edge_desired(), actual)
+        assert [(i.path, i.desired, i.actual, i.undesired) for i in items] == [
+            (f"{_OT}/entry[sequence-id=10]/destination_prefix", "10.50.10.0/24", "10.50.0.0/16", False)
+        ]
+
+    def test_the_order_does_not_depend_on_the_order_the_device_answered_in(self):
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        actual = _site_edge_actual()
+        del actual[f"{_OT}/entry[sequence-id=20]"]
+        actual[f"{_OT}/entry[sequence-id=5]"] = _normalized_entry("ot-ingress", 5, "accept", "0.0.0.0/0", "0.0.0.0/0")
+        actual["/acl/interface[interface-id=ethernet-1/2.0]"] = {"interface": "ethernet-1/2", "acl_name": "ot-ingress"}
+        reversed_actual = dict(reversed(list(actual.items())))
+
+        first = diff_desired_vs_actual(_site_edge_desired(), actual)
+        assert first == diff_desired_vs_actual(_site_edge_desired(), reversed_actual)
+        assert len(first) == 4 + 3 + 1  # entry 20's four fields, entry 5's three values, the binding
+
+    def test_a_dcfabric_device_with_the_factory_filter_diffs_as_before(self):
+        from snapl_observability.structural.diff import diff_desired_vs_actual
+
+        desired = _build_desired_state()
+        actual = _matching_actual_data(desired)
+        before = diff_desired_vs_actual(desired, actual)
+        cpm = {k: v for k, v in _site_edge_actual().items() if "name=cpm" in k}
+        assert diff_desired_vs_actual(desired, {**actual, **cpm}) == before

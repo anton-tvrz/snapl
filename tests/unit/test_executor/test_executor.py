@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import threading
 from unittest.mock import MagicMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from jinja2 import UndefinedError
@@ -492,3 +492,32 @@ def test_the_executor_has_one_gnmi_set_path():
     import importlib.util
 
     assert importlib.util.find_spec("snapl_executor.gnmi.client") is None
+
+
+class TestAclGuardsBeforeAnySet:
+    """A bad ACL intent is named by dry_run and never reaches the device (spec 008 contracts C-2)."""
+
+    def _stray_binding(self, dcfabric_desired_state):
+        from snapl_intent.models import AclBinding, AclEntry
+
+        desired = dcfabric_desired_state.model_copy(deep=True)
+        desired.device.use_case = "site_edge"
+        dev = desired.device.id
+        desired.acl_entries = [AclEntry(id=uuid4(), device_id=dev, acl_name="ot-ingress", sequence=10, action="drop")]
+        desired.acl_bindings = [AclBinding(device_id=dev, interface="ethernet-1/1", acl_name="not-in-intent")]
+        return desired
+
+    @pytest.mark.asyncio
+    async def test_dry_run_reports_the_guard_as_a_render_error(self, dcfabric_desired_state):
+        result = await _make_executor().dry_run(self._stray_binding(dcfabric_desired_state))
+        assert result.success is False
+        assert result.payload is None
+        _assert_render_error(result.render_error, "site_edge", "'not-in-intent'")
+
+    @pytest.mark.asyncio
+    async def test_apply_makes_no_connection(self, dcfabric_desired_state):
+        with patch("snapl_executor.gnmi.executor.gNMIclient") as mock_cls:
+            result = await _make_executor().apply(self._stray_binding(dcfabric_desired_state))
+            mock_cls.assert_not_called()
+        assert result.success is False
+        _assert_render_error(result.error, "site_edge", "'not-in-intent'")
