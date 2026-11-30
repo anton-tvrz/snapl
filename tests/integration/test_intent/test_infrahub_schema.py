@@ -71,8 +71,11 @@ async def test_get_schema_has_source_files(provisioned_store) -> None:
     assert all(f.endswith(".yml") for f in result.source_files)
 
 
-async def test_get_schema_raises_for_unknown_use_case(provisioned_store) -> None:
-    from snapl_intent.exceptions import IntentSchemaError
+async def test_get_schema_serves_the_one_schema_for_any_use_case(provisioned_store) -> None:
+    """One schema serves every use case, so an unknown one is not an error (#68, #416)."""
+    known = await provisioned_store.get_schema("dcfabric")
+    unknown = await provisioned_store.get_schema("definitely-not-a-real-use-case")
 
-    with pytest.raises(IntentSchemaError):
-        await provisioned_store.get_schema("definitely-not-a-real-use-case")
+    assert unknown.use_case == "definitely-not-a-real-use-case"
+    assert unknown.entities == known.entities
+    assert unknown.version == known.version
