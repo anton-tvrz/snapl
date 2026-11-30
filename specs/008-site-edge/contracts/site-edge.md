@@ -91,7 +91,7 @@ For a `DesiredState` with both lists empty, which includes all of dcfabric, the 
 | --- | --- |
 | `_REMOVABLE_KINDS` gains `acl_entry` and `acl_binding`. An undesired item of either kind plans one delete of its entity path. | `tests/unit/test_observability/test_removal.py` |
 | A desired entry or binding is never planned (it is never undesired). A protected filter or binding is refused as `protected`. | same |
-| `_DELETE_SHAPES` admits `/acl/acl-filter[name=K][type=ipv4]/entry[sequence-id=N]` and `/acl/interfaces/interface[interface-id=K]/input/acl-filter[name=K][type=ipv4]` (exact shapes from C4 and C6). It still refuses `/acl`, `/acl/acl-filter[...]` and every other shape. | `tests/unit/test_executor/test_gnmi_remove.py` |
+| `_DELETE_SHAPES` admits `/acl/acl-filter[name=K][type=ipv4]/entry[sequence-id=N]` and `/acl/interface[interface-id=K]`, observed (C4, C6; `captures.md`). It still refuses `/acl`, `/acl/acl-filter[...]`, a binding's filter reference alone and every other shape. | `tests/unit/test_executor/test_gnmi_remove.py` |
 | The device's response to a delete of each shape is a captured fixture (C11). | same |
 
 ## C-9. Telemetry (Orchestrator worker)

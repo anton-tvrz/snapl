@@ -3,7 +3,7 @@
 **Feature**: 008-site-edge
 **Date**: 2026-10-28
 
-> **This describes the feature once it is built.** Nothing here runs today. There is no site_edge seed, template or lab yet. The `sr_cli` commands that make the hand changes are **provisional**: their exact syntax is confirmed while taking captures C3 to C6 (research R16), and this file is updated then.
+> **This describes the feature once it is built.** The site_edge lab runs (PR C), but there is no site_edge seed or template yet, so the `snapl` steps do not run today. The `sr_cli` hand changes were run on SR Linux 26.3.1 while taking captures C3 to C6 (`captures.md`), and are written here as they worked.
 
 ## Prerequisites
 
@@ -35,7 +35,7 @@ snapl deploy site-edge-01
 snapl deploy carrier-a
 snapl scan --use-case site_edge                 # expect: clean, exit 0
 
-# 2. Someone removes the deny by hand (provisional syntax)
+# 2. Someone removes the deny by hand (syntax run on the lab, captures.md C3)
 docker exec clab-site-edge-site-edge-01 sr_cli -ec \
   'delete / acl acl-filter ot-ingress type ipv4 entry 20'
 
@@ -52,13 +52,13 @@ snapl scan --use-case site_edge                 # expect: clean, exit 0
 
 Run each from a converged lab.
 
-| Change (provisional `sr_cli -ec '...'`) | Expected scan | After `snapl reconcile site-edge-01` |
+| Change (`sr_cli -ec '...'`, run on the lab: captures.md C3 to C6) | Expected scan | After `snapl reconcile site-edge-01` |
 | --- | --- | --- |
 | `set / acl acl-filter ot-ingress type ipv4 entry 20 action accept` | `entry 20 / action` desired `drop`, actual `accept` | clean |
 | `set / acl acl-filter ot-ingress type ipv4 entry 10 match ipv4 destination-ip prefix 10.50.0.0/16` | `entry 10 / destination_prefix` both values | clean |
-| `delete / acl interfaces interface ethernet-1/3.0 input acl-filter ot-ingress type ipv4` | binding on `ethernet-1/3.0` missing | clean |
-| `set / acl acl-filter ot-ingress type ipv4 entry 5 action accept` | `entry 5` reported **undesired** | **still reported**: reconcile never deletes. Remove it below. |
-| `set / acl interfaces interface ethernet-1/2.0 input acl-filter ot-ingress type ipv4` | binding on `ethernet-1/2.0` reported **undesired** | **still reported**. Remove it below. |
+| `delete / acl interface ethernet-1/3.0` | binding on `ethernet-1/3.0` missing | clean |
+| `set / acl acl-filter ot-ingress type ipv4 entry 5 action accept`, then its `match ipv4 source-ip prefix` and `destination-ip prefix` (`0.0.0.0/0`) in the same candidate | `entry 5` reported **undesired** | **still reported**: reconcile never deletes. Remove it below. |
+| `set / acl interface ethernet-1/2.0 interface-ref interface ethernet-1/2`, `… interface-ref subinterface 0` and `… input acl-filter ot-ingress type ipv4`, in one candidate | binding on `ethernet-1/2.0` reported **undesired** | **still reported**. Remove it below. |
 
 ## Removing an inserted permit (User Story 4, FR-016)
 
@@ -90,7 +90,7 @@ snapl scan --use-case dcfabric                  # expect: 6 clean, 0 items — A
 ```bash
 export SRLINUX_PASSWORD='NokiaSrl1!'  # pragma: allowlist secret
 uv run python dev/scripts/capture_srlinux_acl_state.py --node 172.20.22.11 --case applied
-# cases: baseline | applied | deny-deleted | permit-inserted | action-flipped | binding-moved
+# cases: baseline | applied | deny-deleted | permit-inserted | action-flipped | action-flipped-applied | binding-removed | binding-moved
 ```
 
 Each run writes `tests/unit/test_orchestrator/fixtures/srlinux_v26_3_1_acl_<case>.json`. Record its provenance in that directory's README. The PR body states which captures were run and what was observed (Principle III).
