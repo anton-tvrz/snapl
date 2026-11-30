@@ -12,7 +12,7 @@ This feature adds one concept, the access-control list, at every layer it crosse
 
 1. **Source of Truth schema**: Infrahub kinds that hold the ACL as intent.
 2. **Intent contract**: Pydantic models that every block consumes.
-3. **Rendered payload**: SR Linux JSON. **Provisional until capture C2.**
+3. **Rendered payload**: SR Linux JSON, observed on 26.3.1 (C2, `captures.md`).
 4. **Normalized actual state**: what the collect adapter hands the diff.
 5. **Drift field map**: what is compared, what counts as configured, and what is protected.
 
@@ -119,9 +119,9 @@ A binding has no Source of Truth id of its own. It is the interface's `ingress_a
 
 ---
 
-## 3. Rendered payload: provisional SR Linux shape
+## 3. Rendered payload: the SR Linux shape, observed (C2)
 
-> **Provisional.** The shape below is recalled from SR Linux documentation for the `acl-filter` model (R1). It has not been observed on this lab. Capture C2 replaces it, and `acl.j2` is written against the capture, not against this block.
+> **Observed (C2).** The shape below is the config SR Linux v26.3.1 holds for the rule, read back with a config-only GET after `dev/scripts/site_edge_capture.cli` (fixture `srlinux_v26_3_1_acl_applied.json`, `captures.md` C2). `acl.j2` is written against that fixture. The filter path matches R1. The binding does not: it is a list directly under `acl`, `interface`, with no `interfaces` container.
 
 ```json
 {
@@ -148,38 +148,39 @@ A binding has no Source of Truth id of its own. It is the interface's `ingress_a
         ]
       }
     ],
-    "interfaces": {
-      "interface": [
-        {
-          "interface-id": "ethernet-1/3.0",
-          "interface-ref": {"interface": "ethernet-1/3", "subinterface": 0},
-          "input": {"acl-filter": [{"name": "ot-ingress", "type": "ipv4"}]}
-        }
-      ]
-    }
+    "interface": [
+      {
+        "interface-id": "ethernet-1/3.0",
+        "interface-ref": {"interface": "ethernet-1/3", "subinterface": 0},
+        "input": {"acl-filter": [{"name": "ot-ingress", "type": "ipv4"}]}
+      }
+    ]
   }
 }
 ```
 
-The renderer merges this under the existing payload alongside `interface` and `network-instance`. It is still a single SET update at `/`.
+The renderer merges this under the existing payload alongside `interface` and `network-instance`. It is still a single SET update at `/`: C5 showed a merge of entry 20 at `/` replaces a flipped action with no trace of the other case.
+
+The device adds defaults the template does not send, all ignored by the adapter: `action.log: false`, the filter's `subinterface-specific: disabled`, and state-only `tcam-entries` per entry. The factory filter `cpm` (types `ipv4` and `ipv6`) shares the `acl-filter` list (C1).
 
 ---
 
 ## 4. Normalized actual state (adapter output)
 
-`normalize_srlinux_state` gains two entity shapes. The keys are path strings, and the values are flat snake_case dicts, the same contract as today (spec 007 Assumptions):
+`normalize_srlinux_state` gains two entity shapes, observed (C2, C3 to C6). The keys are path strings, and the values are flat snake_case dicts, the same contract as today (spec 007 Assumptions):
 
 | Key (path) | Value |
 | --- | --- |
 | `/acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=20]` | `{"acl_name": "ot-ingress", "sequence": 20, "action": "drop", "source_prefix": "0.0.0.0/0", "destination_prefix": "0.0.0.0/0", "description": "deny OT to anything else"}` |
-| `/acl/interfaces/interface[interface-id=ethernet-1/3.0]` | `{"interface": "ethernet-1/3", "acl_name": "ot-ingress"}` |
+| `/acl/interface[interface-id=ethernet-1/3.0]` | `{"interface": "ethernet-1/3", "acl_name": "ot-ingress"}` |
 
 Normalization rules:
 
-- **Filter type**: only IPv4 filters are normalized. Other filter types, and any container C1 shows to be control-plane protection, are not emitted, or are emitted under a path that `acl_entry`'s template does not match (R9).
-- **Action**: `action` is the name of whichever case is present (`accept` or `drop`). If both are present, which C5 must rule out, both are emitted as `"accept+drop"`. That value never equals intent, so the condition surfaces as drift instead of being hidden.
+- **Filter type**: only IPv4 filters are normalized, so `cpm`'s `ipv6` half is never emitted. Its `ipv4` half is emitted like any filter and protected by name in the field map (C1, R9).
+- **Action**: `action` is the name of whichever case is present (`accept` or `drop`); the `log` leaf beside it is ignored. If both are present, both are emitted as `"accept+drop"`. That value never equals intent, so the condition surfaces as drift instead of being hidden. C5 never produced it: a flip by hand and a merge back each leave one case.
 - **Prefixes**: an absent prefix is `None`.
-- **Bindings**: the binding's `acl_name` is the name of the **input** IPv4 filter. Output (egress) filters are not emitted in the first cut (spec Edge Cases).
+- **Bindings**: read from `/acl/interface[interface-id=…]`. The binding's `interface` is `interface-ref/interface`, and its `acl_name` is the name of the **input** IPv4 filter. Output (egress) filters are not emitted in the first cut (spec Edge Cases). A removed binding is absent from the GET (C6).
+- **Entries**: a deleted entry is absent from the GET (C3). An inserted one is a new list entry in the same filter (C4).
 
 ---
 
@@ -187,16 +188,17 @@ Normalization rules:
 
 After R6, every kind declares `key_fields` (a tuple). The existing kinds become one-tuples and are otherwise unchanged.
 
-| Kind | `path_template` (provisional) | `key_fields` | `fields` (compared) | `value_fields` (configured-ness) | `protected` |
+| Kind | `path_template` (observed, C2) | `key_fields` | `fields` (compared) | `value_fields` (configured-ness) | `protected` |
 | --- | --- | --- | --- | --- | --- |
 | `interface` | `/interface[name={name}]` | `("name",)` | unchanged | unchanged | `mgmt0`, `system0` |
 | `bgp_session` | `…/neighbor[peer-address={peer_address}]` | `("peer_address",)` | unchanged | unchanged | none |
-| **`acl_entry`** | `/acl/acl-filter[name={acl_name}][type=ipv4]/entry[sequence-id={sequence}]` | `("acl_name", "sequence")` | `action`, `source_prefix`, `destination_prefix`, `description` | `action`, `source_prefix`, `destination_prefix` | set from C1 (R9) |
-| **`acl_binding`** | `/acl/interfaces/interface[interface-id={interface}.0]` | `("interface",)` | `acl_name` | `acl_name` | set from C1 (R9) |
+| **`acl_entry`** | `/acl/acl-filter[name={acl_name}][type=ipv4]/entry[sequence-id={sequence}]` | `("acl_name", "sequence")` | `action`, `source_prefix`, `destination_prefix`, `description` | `action`, `source_prefix`, `destination_prefix` | filter `cpm` (C1): matched on the key's first field, `acl_name` |
+| **`acl_binding`** | `/acl/interface[interface-id={interface}.0]` | `("interface",)` | `acl_name` | `acl_name` | none (C1: no factory binding under `/acl`) |
 
 Notes:
 
 - **Key types**: `sequence` is an `int` in the model and the regex capture is a `str`. The undesired pass compares keys after formatting both sides through the template, so it never compares `int` against `str`.
+- **Protected, composite key**: `_is_protected` matches one-field keys only today. For `acl_entry`, an entry is protected when its key's first field, the filter name, is in `protected`, so all of `cpm`'s entries are covered by one name. PR E extends `_is_protected` that way (C1).
 - **`skip_when_none`**: none for the new kinds. Every field the intent leaves unset is compared strictly. The site_edge seed sets every prefix explicitly, so no lab rule depends on an unset value (R2).
 - **The `.0` suffix**: the binding's path template pins subinterface 0, the only subinterface the templates render. A filter bound by hand to another subinterface does not match the template, so it is not reported in the first cut. This limitation is documented with the others.
 
@@ -207,8 +209,8 @@ Notes:
 | Entry 20 deleted (User Story 2) | `…/entry[sequence-id=20]/action` desired `drop` actual `None`; likewise `source_prefix`, `destination_prefix`, `description` |
 | Entry 20 flipped to accept | `…/entry[sequence-id=20]/action` desired `drop` actual `accept` |
 | Accept entry inserted at sequence 5 | `…/entry[sequence-id=5]/action` desired `None` actual `accept`, `undesired=True` (plus its set prefixes) |
-| OT binding removed | `/acl/interfaces/interface[interface-id=ethernet-1/3.0]/acl_name` desired `ot-ingress` actual `None` |
-| ACL bound to `ethernet-1/2` by hand | `/acl/interfaces/interface[interface-id=ethernet-1/2.0]/acl_name` desired `None` actual `ot-ingress`, `undesired=True` |
+| OT binding removed | `/acl/interface[interface-id=ethernet-1/3.0]/acl_name` desired `ot-ingress` actual `None` |
+| ACL bound to `ethernet-1/2` by hand | `/acl/interface[interface-id=ethernet-1/2.0]/acl_name` desired `None` actual `ot-ingress`, `undesired=True` |
 
 ---
 

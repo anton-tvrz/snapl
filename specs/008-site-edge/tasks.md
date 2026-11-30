@@ -138,19 +138,19 @@
 
 **Purpose**: settle every shape the seams depend on (research R1, R9, R10, R16), and the one fact that can change the plan: whether the emulated dataplane enforces an interface ACL (C10).
 
-- [ ] T021 **Needs the lab** Bring up the site_edge lab beside dcfabric with `uv run invoke dev.lab-deploy --use-case site_edge`, and confirm both labs answer gNMI. Raw output goes under `.snapl/lab/<date>/spec008-captures/`.
-- [ ] T022 **Needs the lab** C1: capture `/acl` on a dcfabric leaf (`--node` its clab IP, `--case baseline`) and on the unconfigured `site-edge-01`. Record every factory filter and binding, and decide the `protected` membership for `acl_entry` and `acl_binding` (research R9).
-- [ ] T023 **Needs the lab** C2: apply dev/scripts/site_edge_capture.cli on both routers, then capture `applied`. Record:
+- [x] T021 **Needs the lab** Bring up the site_edge lab beside dcfabric with `uv run invoke dev.lab-deploy --use-case site_edge`, and confirm both labs answer gNMI. Raw output goes under `.snapl/lab/<date>/spec008-captures/`.
+- [x] T022 **Needs the lab** C1: capture `/acl` on a dcfabric leaf (`--node` its clab IP, `--case baseline`) and on the unconfigured `site-edge-01`. Record every factory filter and binding, and decide the `protected` membership for `acl_entry` and `acl_binding` (research R9).
+- [x] T023 **Needs the lab** C2: apply dev/scripts/site_edge_capture.cli on both routers, then capture `applied`. Record:
   - the real entry and binding paths and JSON;
   - whether `0.0.0.0/0` is kept as written;
   - the implicit default action;
   - that `ixr-d2` accepts the config.
-- [ ] T024 **Needs the lab** C10 (early, decision gate). From `ot-host`, ping `historian` (10.50.10.10) and `wan-host` (10.50.99.10). With the rule configured, the first must succeed and the second fail. Delete entry 20 and repeat. **If the dataplane does not enforce the ACL, stop and escalate** to the maintainer (plan, Risks): change the node type, or move US5 back to a follow-on. Record whether eBGP came up with the export policy in the cli file, and the policy shape it needed (research R18).
-- [ ] T025 **Needs the lab** C3 `deny-deleted`, C4 `permit-inserted` (accept at sequence 5) and C6 `binding-removed` / `binding-moved` (bound to `ethernet-1/2.0`), each from a freshly re-applied config. Use the exact `sr_cli` syntax that worked, and update quickstart.md's provisional commands to it.
-- [ ] T026 **Needs the lab** C5 `action-flipped`, then re-apply entry 20 with `drop` as a gNMI merge (`set update` with the C2 entry JSON) and capture `action-flipped-applied`. If both cases are present or the Set is rejected, **stop and escalate** (research R10).
-- [ ] T027 **Needs the lab** Record each removal path for C11 without removing anything: the exact gNMI path of the inserted entry (C4) and the extra binding (C6), as PR G's guard shapes will need them.
-- [ ] T028 **Needs the lab** Write tests/unit/test_orchestrator/fixtures/README.md provenance rows for every new fixture, and specs/008-site-edge/captures.md with C1 to C6 and C10: what was observed, and each decision it settled.
-- [ ] T029 **Needs the lab** Replace data-model.md §3 and §4's provisional shapes, research R1's recalled paths, contracts C-8's provisional guard paths and data-model §5's path templates with the observed ones, marking each "observed (C<n>)". If anything changes a design decision, say so in the PR body.
+- [x] T024 **Needs the lab** C10 (early, decision gate). From `ot-host`, ping `historian` (10.50.10.10) and `wan-host` (10.50.99.10). With the rule configured, the first must succeed and the second fail. Delete entry 20 and repeat. **If the dataplane does not enforce the ACL, stop and escalate** to the maintainer (plan, Risks): change the node type, or move US5 back to a follow-on. Record whether eBGP came up with the export policy in the cli file, and the policy shape it needed (research R18).
+- [x] T025 **Needs the lab** C3 `deny-deleted`, C4 `permit-inserted` (accept at sequence 5) and C6 `binding-removed` / `binding-moved` (bound to `ethernet-1/2.0`), each from a freshly re-applied config. Use the exact `sr_cli` syntax that worked, and update quickstart.md's provisional commands to it.
+- [x] T026 **Needs the lab** C5 `action-flipped`, then re-apply entry 20 with `drop` as a gNMI merge (`set update` with the C2 entry JSON) and capture `action-flipped-applied`. If both cases are present or the Set is rejected, **stop and escalate** (research R10).
+- [x] T027 **Needs the lab** Record each removal path for C11 without removing anything: the exact gNMI path of the inserted entry (C4) and the extra binding (C6), as PR G's guard shapes will need them.
+- [x] T028 **Needs the lab** Write tests/unit/test_orchestrator/fixtures/README.md provenance rows for every new fixture, and specs/008-site-edge/captures.md with C1 to C6 and C10: what was observed, and each decision it settled.
+- [x] T029 **Needs the lab** Replace data-model.md §3 and §4's provisional shapes, research R1's recalled paths, contracts C-8's provisional guard paths and data-model §5's path templates with the observed ones, marking each "observed (C<n>)". If anything changes a design decision, say so in the PR body.
 
 **Checkpoint**: every boundary shape the seams need is a committed fixture. C10 has shown the rule enforced, or the maintainer has decided otherwise.
 
@@ -231,7 +231,7 @@
 
 - [ ] T044 [P] [US3] In tests/unit/test_observability/test_diff.py, against normalized C5 `action-flipped`: one item, `entry[sequence-id=20]/action`, desired `drop`, actual `accept`. Against `action-flipped-applied`: no items (merge healed it, C5).
 - [ ] T045 [P] [US3] A destination prefix widened by hand (C2 fixture with entry 10's prefix edited, labelled as derived in the test) gives one item, `entry[sequence-id=10]/destination_prefix`, with both values.
-- [ ] T046 [P] [US3] Against normalized C6 `binding-removed`: `/acl/interfaces/interface[interface-id=ethernet-1/3.0]/acl_name` desired `ot-ingress`, actual `None`. Against `binding-moved`: the same OT binding is clean, and `ethernet-1/2.0`'s binding is `undesired=True`.
+- [ ] T046 [P] [US3] Against normalized C6 `binding-removed`: `/acl/interface[interface-id=ethernet-1/3.0]/acl_name` desired `ot-ingress`, actual `None`. Against `binding-moved`: the same OT binding is clean, and `ethernet-1/2.0`'s binding is `undesired=True`.
 - [ ] T047 [P] [US3] In tests/unit/test_orchestrator/adapters/test_srlinux.py, an entry with both action cases normalizes to `"accept+drop"` and diffs as drift (data-model §4).
 
 ### Implementation

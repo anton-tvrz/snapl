@@ -10,13 +10,13 @@ The spec carried three open scope questions (Q1 to Q3). The maintainer answered 
 
 ## R1: The SR Linux ACL model on 26.3.1
 
-**Decision (provisional)**: Target the `acl-filter` model with a `type` key.
+**Decision**: Target the `acl-filter` model with a `type` key. **Observed (C2)** on 26.3.1, with the binding path corrected; see `captures.md`.
 
-- Interface filter entries live at `/acl/acl-filter[name=<acl>][type=ipv4]/entry[sequence-id=<n>]`.
-- Each entry has `match/ipv4/source-ip/prefix`, `match/ipv4/destination-ip/prefix`, `action/{accept|drop}` and `description`.
-- Bindings live at `/acl/interfaces/interface[interface-id=<ifname>.<sub>]/input/acl-filter[name=<acl>][type=ipv4]`, with an `interface-ref` naming the interface and subinterface.
+- Interface filter entries live at `/acl/acl-filter[name=<acl>][type=ipv4]/entry[sequence-id=<n>]`. Observed (C2).
+- Each entry has `match/ipv4/source-ip/prefix`, `match/ipv4/destination-ip/prefix`, `action/{accept|drop}` and `description`. Observed (C2); the device adds `action/log: false`.
+- Bindings live at `/acl/interface[interface-id=<ifname>.<sub>]/input/acl-filter[name=<acl>][type=ipv4]`, with an `interface-ref` naming the interface and subinterface. Observed (C2). The recalled `/acl/interfaces/interface` was wrong: there is no `interfaces` container.
 
-**Rationale**: As recalled from SR Linux documentation, this model replaced the per-family `ipv4-filter` containers in the 24.x releases. The lab pins 26.3.1 (#122). **This is recalled, not verified.** Spec 007 showed the cost of assuming device shapes: the "31 extra interfaces per spine" finding only came from a live capture.
+**Rationale** (as written before the captures): As recalled from SR Linux documentation, this model replaced the per-family `ipv4-filter` containers in the 24.x releases. The lab pins 26.3.1 (#122). **This is recalled, not verified.** Spec 007 showed the cost of assuming device shapes: the "31 extra interfaces per spine" finding only came from a live capture.
 
 **Consequence for the plan**: No template, adapter or fixture is written from this description. Capture C2 (R16) decides the real paths and JSON. If the capture shows the older `ipv4-filter` model, or different binding containers, only the four seams change: the template, the adapter, the field map path templates and the fixtures. The intent model and workflows are unaffected. That is Principle VI working as designed.
 
@@ -35,7 +35,7 @@ The spec carried three open scope questions (Q1 to Q3). The maintainer answered 
 **Rationale**:
 - Filtering closest to the source is the common practice, and ingress interface filters are the most broadly supported filter direction on SR Linux platforms.
 - One binding on one interface keeps the binding entity trivial.
-- The explicit final drop means the rule's meaning does not depend on the device's implicit default action, which is still to be confirmed (capture C2). Spelling "any" as `0.0.0.0/0` on both prefixes, rather than leaving them unset, means every in-place weakening is a *value change* that merge-only apply can heal (spec Edge Cases). Capture C2 must show that the device keeps `0.0.0.0/0` as written rather than normalizing it away. If it normalizes it away, the seed falls back to unset prefixes, and "prefix added to an any-match" becomes a documented unhealable case.
+- The explicit final drop means the rule's meaning does not depend on the device's implicit default action, which is still to be confirmed (capture C2). Spelling "any" as `0.0.0.0/0` on both prefixes, rather than leaving them unset, means every in-place weakening is a *value change* that merge-only apply can heal (spec Edge Cases). Capture C2 showed that the device keeps `0.0.0.0/0` as written, on both prefixes, so the explicit "any" stands. C10 confirmed the implicit default is accept: the final drop is what blocks.
 
 **Side effect, recorded as a spec assumption**: OT also cannot reach the office segment. If the maintainer wants that path open, it is one more accept entry in the seed.
 
@@ -93,7 +93,7 @@ The spec carried three open scope questions (Q1 to Q3). The maintainer answered 
 
 - Existing kinds become one-tuples, with no behaviour change.
 - `_undesired_entities` compares tuples of keys.
-- The `acl_entry` path template is `/acl/acl-filter[name={acl_name}][type=ipv4]/entry[sequence-id={sequence}]`. This is provisional, per R1.
+- The `acl_entry` path template is `/acl/acl-filter[name={acl_name}][type=ipv4]/entry[sequence-id={sequence}]`. Observed (C2).
 
 **Rationale**: An ACL entry is identified by (list, sequence). Nothing short of two keys names its path. `_key_pattern` and `_diff_entity` assume exactly one `{placeholder}` and one `str.format` key today.
 
@@ -132,6 +132,8 @@ The spec carried three open scope questions (Q1 to Q3). The maintainer answered 
 
 **Decision**: `ENTITY_FIELD_MAP["acl_entry"]["protected"]` and `["acl_binding"]["protected"]` start empty. **Capture C1 sets their membership** before any undesired-ACL test is written.
 
+**Observed (C1)**: the factory filter `cpm` (types `ipv4` and `ipv6`) shares the `acl-filter` list and is bound under `/system/control-plane-traffic`, not under `/acl`. So `acl_entry` protects `cpm` by filter name, and `acl_binding` protects nothing. `_is_protected` matches one-field keys only, so PR E extends it to match `acl_entry`'s first key field.
+
 - If factory control-plane filters sit in a container the `acl_entry` path template does not match (for example a separate CPM filter container), they are excluded by shape and no name is needed.
 - If they share the `acl-filter` list, they are protected by filter name. Like `mgmt0`, they keep the device reachable, so they are never reported and never removed (FR-011, Principle VIII.5).
 - If `mgmt0.0` carries a factory binding, it is protected by interface id.
@@ -146,12 +148,14 @@ The spec carried three open scope questions (Q1 to Q3). The maintainer answered 
 
 **Decision**: Apply stays a gNMI SET **update** at `/` (merge). The site edge reuses it unchanged.
 
-**Expected behaviour (to confirm by capture)**:
+**Expected behaviour (confirmed by capture, see the result below)**:
 - **C3, entry deleted**: merge re-creates the entry.
 - **C5, action flipped from drop to accept**: `action` is a YANG choice. Per RFC 7950, creating a node in one case removes the nodes of the other cases, so merging `drop {}` should leave no `accept`.
 - **C6, binding deleted**: merge re-creates it.
 
-If C5 shows both cases present, or the SET rejected, merge cannot heal an action flip. The fallback is a targeted `replace` on that one entry's path. That is a scoped write the executor does not do today, so it would come back to the maintainer as a plan change, not be slipped in.
+**Observed (C3, C5, C6)**: C5 confirmed the choice semantics. The flip by hand left `accept` alone; a Set `update` at `/` of entry 20 with `drop` was accepted and left `drop` alone, and traffic was blocked again. The fallback below is not needed. C3 and C6 showed a deleted entry or binding is simply absent, which a merge re-creates.
+
+If C5 had shown both cases present, or the SET rejected, merge could not heal an action flip. The fallback is a targeted `replace` on that one entry's path. That is a scoped write the executor does not do today, so it would come back to the maintainer as a plan change, not be slipped in.
 
 ## R11: The hand-inserted permit (Q3, FR-016)
 
@@ -160,7 +164,7 @@ If C5 shows both cases present, or the SET rejected, merge cannot heal an action
 The draft priced this as "roughly the size of this feature again": a new `Executor` ABC method, a new CLI flow, a new audit shape. Spec 013 has since shipped all of it for interfaces, BGP neighbours and addresses. What is left for ACLs:
 
 1. **Planner** (`structural/removal.py`): `acl_entry` and `acl_binding` join `_REMOVABLE_KINDS`. Each undesired item becomes one delete of its whole entity (spec 013 FR-014). The deny entry and the OT binding are in intent, so they are never undesired and never planned.
-2. **Executor guard** (`gnmi/executor.py`): `_DELETE_SHAPES` gains the entry path (`/acl/acl-filter[name=…][type=ipv4]/entry[sequence-id=N]`) and the binding path (`/acl/interfaces/interface[interface-id=…]/input/acl-filter[name=…][type=ipv4]`). Both are provisional until captures C4 and C6. The filter container alone, `/acl/acl-filter[name=…][type=…]`, is **not** admitted: removing a whole ACL is out of scope, and refusing it is what keeps a typo from deleting the deny.
+2. **Executor guard** (`gnmi/executor.py`): `_DELETE_SHAPES` gains the entry path (`/acl/acl-filter[name=…][type=ipv4]/entry[sequence-id=N]`) and the binding path. Both were read back by exact path, without removing anything (`captures.md`, C11). C6 settles the binding's shape as the whole entity, `/acl/interface[interface-id=…]`, as spec 013 FR-014 deletes whole entities and as an operator's `delete / acl interface …` does. Its filter reference alone, `/acl/interface[interface-id=…]/input/acl-filter[name=…][type=ipv4]`, would leave an `interface-ref` behind. The filter container alone, `/acl/acl-filter[name=…][type=…]`, is **not** admitted: removing a whole ACL is out of scope, and refusing it is what keeps a typo from deleting the deny.
 3. **Protected set**: the planner already refuses anything in `ENTITY_FIELD_MAP[kind]["protected"]` (spec 013 FR-004), so the factory filters R9 names are refused as `protected` with no new code.
 4. **Everything else is spec 013 unchanged**: preview by default, `--apply` with confirmation, re-plan before writing, one Set, a verifying scan, serialized with deploys, audited, never scheduled.
 
@@ -269,7 +273,8 @@ Every PR that lands a seam change (template, adapter, field map, store mapper) s
 
 - **Policy content.** dcfabric's policy exports loopbacks only. The site edge must advertise the office and OT segments to the carrier, and the carrier the historian and wan-host subnets back. That is seed data for the existing `routing_policy` kind (prefix sets), confirmed by capture C10. If the kind cannot express it, it gains a field; that is decided against the capture, not here.
 - **Hosts.** `ot-host` (`10.40.20.10`), `office-host` (`10.40.10.10`), `historian` (`10.50.10.10`) and `wan-host` (`10.50.99.10`), image `ghcr.io/srl-labs/network-multitool` pinned by digest, mgmt pins `172.20.22.31` to `.34`. Their addresses and default routes are containerlab `exec` lines: hosts are not intent devices, and nothing snapl manages lives on them.
-- **Enforcement.** Whether the emulated `ixr-d2` dataplane enforces an interface ACL is unknown. Capture C10 checks it first, in slice (a). If it does not, the node type changes or US5 returns to a follow-on; that is escalated, not decided silently.
+- **Enforcement.** Whether the emulated `ixr-d2` dataplane enforced an interface ACL was unknown. **Observed (C10)**: it does. OT reaches the historian and not wan-host, and office reaches both. US5 stays in the first cut on `ixr-d2`.
+- **Policy shape, observed (C10)**: eBGP came up with the CLI file's policies once `bgp admin-state enable` was added (snapl's `bgp.j2` already renders it). Each side exports its subnets through an exact-match prefix-set with default reject, and imports everything through a default-accept policy. Both fit `routing_policy` as it is (`accept_prefixes`, `default_action`), so the kind gains no field.
 - **The check.** An e2e test (`tests/e2e/test_site_edge_traffic.py`) runs `ping -c 3 -W 1` from `ot-host` over `docker exec`: historian delivered, wan-host blocked; then with the deny removed by hand, with a permit inserted, after reconcile and after `snapl remove`. Results go under `.snapl/test-runs/` like every live run.
 
 **Health**: with hosts on office and OT, every port intent enables has a link partner, so a converged site edge reads healthy (FR-019). Without them, health would flag the site edge forever.
