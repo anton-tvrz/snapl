@@ -1,4 +1,4 @@
-# Spec 008: Live Captures C1 to C6 and C10
+# Spec 008: Live Captures C1 to C7 and C10
 
 **Run**: 2026-11-30, 10:30 to 10:36 UTC, origin/main at `9ee8069`. The site_edge lab ran beside dcfabric: `site-edge-01` and `carrier-a` on SR Linux v26.3.1-410 (7220 IXR-D2), and the four network-multitool hosts. All eight routers answered gNMI.
 **Answers**: research R1, R2, R9, R10 and R18's open questions, the capture list in R16, and the removal paths for C11 (contracts C-8). The fixtures are in `tests/unit/test_orchestrator/fixtures/`, listed in its README. Raw output, traffic logs and the scripts used are under `.snapl/lab/2026-11-30/spec008-captures/` in the maintainer's checkout.
@@ -75,6 +75,18 @@ The rule was configured by hand with `dev/scripts/site_edge_capture.cli`, one ca
 
 - `delete / acl interface ethernet-1/3.0` removes the whole binding entry. `interface` is then absent from `/acl`, the filter stays, and OT reaches wan-host.
 - Binding `ot-ingress` on `ethernet-1/2.0` as well adds a second `acl/interface` entry beside the OT one, which is unchanged. It cuts office off from both subnets: office traffic matches only the final drop. An undesired binding is an outage, not just a finding.
+
+## C7: the ACL in the Source of Truth (dev stack)
+
+**Run**: 2026-11-30, PR F's branch against the dev-stack Infrahub already holding the dcfabric seed. Output is under `.snapl/lab/2026-11-30/spec008-c7/` in the maintainer's checkout.
+
+**Additive, as planned.** `invoke demo.seed --use-case site_edge` provisioned `network_acl.yml` (`changed=True`, 11 schema files) and seeded 2 devices, 34 records. A second run changed nothing in the schema and created nothing (`devices_updated=2`, 34 records). dcfabric's desired state read the same before and after, apart from its two new ACL fields, which are empty.
+
+- **Before provisioning**, the new store read failed every device with "Unable to find the schema 'SecurityAccessList'". The store now reads that as no lists and logs a warning (data-model §1).
+- **IPNetwork** values come back as `ipaddress.IPv4Network`; `sequence` as `int`; `action` as `str`.
+- **`ingress_acl`**: set, it carries the list's id and resolves its peer (`ot-ingress`). Unset, it has `id` None and `.peer` raises `ValueError`. The store fixtures follow both shapes.
+- **Interface roles (R20)**: the live `InterfacePhysical.role` choices are the base list merged with the extension's (`upstream`, `peering`, `lag`, `cust`, `core` beside `fabric`, `loopback`, `management`, `access`), and `upstream` is stored. No `wan` choice is needed.
+- Read back through the store and rendered through PR E's templates, site-edge-01's payload carries `ot-ingress` with both entries and the binding on `ethernet-1/3.0`, as C2 holds it; carrier-a's has no `acl`.
 
 ## C11 removal paths (recorded, nothing removed)
 

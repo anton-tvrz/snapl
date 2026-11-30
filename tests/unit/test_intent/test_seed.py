@@ -992,7 +992,10 @@ class TestRepoSeedContent:
                 assert mirror["remote_device"] == session["local_device"], where
                 assert mirror["remote_ip"] == session["local_ip"], where
                 assert (mirror["local_as"], mirror["remote_as"]) == (session["remote_as"], session["local_as"]), where
-                assert mirror.get("peer_group") == session.get("peer_group"), where
+                # Both ends name a peer group, but not necessarily the same one: each
+                # device gets its own copy of a group, so the ends never share one on
+                # the device. site_edge gives each side its own export (spec 008, C10).
+                assert bool(mirror.get("peer_group")) == bool(session.get("peer_group")), where
         assert checked, "no session between seeded devices found: glob broken?"
 
     def test_every_leaf_of_the_fabric_has_its_own_sessions(self):
@@ -1350,3 +1353,226 @@ class TestPolicySchema:
         assert attrs["accept_prefixes"]["kind"] == "List"
         assert attrs["default_action"]["enum"] == ["accept", "reject"]
         assert attrs["default_action"]["default_value"] == "reject"
+
+
+# ---------------------------------------------------------------------------
+# Spec 008: access lists, their entries and the interface binding
+# ---------------------------------------------------------------------------
+
+
+class TestAccessListOrder:
+    def test_access_lists_come_after_devices_and_before_interfaces(self):
+        """An interface's ingress_acl names a list that must already exist."""
+        assert SEED_ORDER.index("devices") < SEED_ORDER.index("access_lists") < SEED_ORDER.index("interfaces")
+
+
+def _acl_dataset(**interface_extra: Any) -> dict[str, Any]:
+    return {
+        "access_lists": [
+            {
+                "device": "site-edge-01",
+                "name": "ot-ingress",
+                "description": "OT may reach the historian and nothing else",
+                "entries": [
+                    {
+                        "sequence": 10,
+                        "action": "accept",
+                        "source_prefix": "10.40.20.0/24",
+                        "destination_prefix": "10.50.10.0/24",
+                        "description": "OT to historian",
+                    },
+                    {
+                        "sequence": 20,
+                        "action": "drop",
+                        "source_prefix": "0.0.0.0/0",
+                        "destination_prefix": "0.0.0.0/0",
+                        "description": "deny OT to anything else",
+                    },
+                ],
+            }
+        ],
+        "interfaces": [
+            {"device": "site-edge-01", "name": "ethernet-1/3", "role": "access", **interface_extra},
+        ],
+    }
+
+
+class _AclClient:
+    """A client stub that remembers what it created, so later lookups find it."""
+
+    def __init__(self, *, existing: dict[str, list[Any]] | None = None) -> None:
+        self.created: list[tuple[str, dict[str, Any]]] = []
+        self.lookups: list[dict[str, Any]] = []
+        self.existing = existing or {}
+        self.client = MagicMock()
+        self.client.create = AsyncMock(side_effect=self._create)
+        self.client.filters = AsyncMock(side_effect=self._filters)
+
+    async def _create(self, *, kind: str, data: dict[str, Any], **_: Any) -> MagicMock:
+        node = _stub_node(kind)
+        node.id = f"{kind}-{len(self.created)}"
+        node.seeded = data
+        self.created.append((kind, data))
+        self.existing.setdefault(kind, []).append(node)
+        return node
+
+    @staticmethod
+    def _matches(node: Any, filters: dict[str, Any]) -> bool:
+        """A node this stub created matches on what it was created with; a preset one matches anything."""
+        data = getattr(node, "seeded", None)
+        if not isinstance(data, dict):
+            return True
+        for key, wanted in filters.items():
+            field, _, op = key.rpartition("__")
+            if op == "value" and data.get(field) != wanted:
+                return False
+            if op == "ids" and data.get(field) not in wanted:
+                return False
+        return True
+
+    async def _filters(self, *, kind: str, **kwargs: Any) -> list[Any]:
+        self.lookups.append({"kind": kind, **kwargs})
+        if kind == "IpamNamespace":
+            ns = _stub_node("ns")
+            ns.id = "ns-1"
+            return [ns]
+        if kind == "DcimDevice":
+            device = _stub_node("device")
+            device.id = "dev-1"
+            return [device]
+        filters = {k: v for k, v in kwargs.items() if k != "branch"}
+        return [node for node in self.existing.get(kind, []) if self._matches(node, filters)]
+
+    def creates(self, kind: str) -> list[dict[str, Any]]:
+        return [data for created_kind, data in self.created if created_kind == kind]
+
+
+def _write(tmp_path: Path, dataset: dict[str, Any]) -> Path:
+    path = tmp_path / "topology.yml"
+    path.write_text(yaml.safe_dump(dataset))
+    return path
+
+
+class TestAccessListSeeding:
+    async def test_a_list_and_its_entries_are_created_on_the_device(self, tmp_path: Path):
+        stub = _AclClient()
+        result = await SeedIngester(client=stub.client).seed(
+            use_case="site_edge", data_path=_write(tmp_path, _acl_dataset())
+        )
+
+        [acl] = stub.creates("SecurityAccessList")
+        assert acl == {
+            "name": "ot-ingress",
+            "description": "OT may reach the historian and nothing else",
+            "device": "dev-1",
+        }
+        entries = stub.creates("SecurityAccessListEntry")
+        assert [(e["sequence"], e["action"], e["source_prefix"], e["destination_prefix"]) for e in entries] == [
+            (10, "accept", "10.40.20.0/24", "10.50.10.0/24"),
+            (20, "drop", "0.0.0.0/0", "0.0.0.0/0"),
+        ]
+        assert all(e["access_list"] == "SecurityAccessList-0" for e in entries)
+        assert result.total_records == 1 + 2 + 1  # the list, two entries, the interface
+
+    async def test_the_list_is_found_by_device_and_name(self, tmp_path: Path):
+        stub = _AclClient()
+        await SeedIngester(client=stub.client).seed(use_case="site_edge", data_path=_write(tmp_path, _acl_dataset()))
+
+        lookup = next(lk for lk in stub.lookups if lk["kind"] == "SecurityAccessList")
+        assert lookup["device__ids"] == ["dev-1"]
+        assert lookup["name__value"] == "ot-ingress"
+
+    async def test_entries_upsert_by_list_and_sequence(self, tmp_path: Path):
+        stub = _AclClient()
+        path = _write(tmp_path, _acl_dataset())
+        ingester = SeedIngester(client=stub.client)
+        await ingester.seed(use_case="site_edge", data_path=path)
+        entry_lookups = [lk for lk in stub.lookups if lk["kind"] == "SecurityAccessListEntry"]
+        assert [(lk["access_list__ids"], lk["sequence__value"]) for lk in entry_lookups] == [
+            (["SecurityAccessList-0"], 10),
+            (["SecurityAccessList-0"], 20),
+        ]
+
+    async def test_a_second_run_creates_nothing_new(self, tmp_path: Path):
+        path = _write(tmp_path, _acl_dataset(ingress_acl="ot-ingress"))
+        stub = _AclClient()
+        ingester = SeedIngester(client=stub.client)
+        await ingester.seed(use_case="site_edge", data_path=path)
+        first = len(stub.created)
+
+        # The stub finds what it created, so every lookup now hits (one node per kind is enough here).
+        await ingester.seed(use_case="site_edge", data_path=path)
+
+        assert len(stub.created) == first
+
+    async def test_an_interface_binds_the_list_by_device_and_name(self, tmp_path: Path):
+        stub = _AclClient()
+        await SeedIngester(client=stub.client).seed(
+            use_case="site_edge", data_path=_write(tmp_path, _acl_dataset(ingress_acl="ot-ingress"))
+        )
+
+        [iface] = stub.creates("InterfacePhysical")
+        assert iface["ingress_acl"] == "SecurityAccessList-0"
+
+    async def test_a_reseed_moves_the_binding_on_an_existing_interface(self, tmp_path: Path):
+        """The generic update path skips relationships; the binding must not be skipped."""
+        acl = _stub_node("acl")
+        acl.id = "acl-9"
+        iface = _stub_node("iface")
+        stub = _AclClient(existing={"SecurityAccessList": [acl], "InterfacePhysical": [iface]})
+
+        await SeedIngester(client=stub.client).seed(
+            use_case="site_edge", data_path=_write(tmp_path, _acl_dataset(ingress_acl="ot-ingress"))
+        )
+
+        assert iface.ingress_acl == "acl-9"
+        iface.save.assert_awaited()
+
+    async def test_an_interface_without_a_binding_names_none(self, tmp_path: Path):
+        stub = _AclClient()
+        await SeedIngester(client=stub.client).seed(use_case="site_edge", data_path=_write(tmp_path, _acl_dataset()))
+
+        [iface] = stub.creates("InterfacePhysical")
+        assert "ingress_acl" not in iface
+
+
+class TestAccessListValidation:
+    """Every mistake is named before anything is written (IntentValidationError, as for peers)."""
+
+    async def _refused(self, tmp_path: Path, dataset: dict[str, Any], match: str) -> None:
+        stub = _AclClient()
+        with pytest.raises(IntentValidationError, match=match):
+            await SeedIngester(client=stub.client).seed(use_case="site_edge", data_path=_write(tmp_path, dataset))
+        stub.client.create.assert_not_awaited()
+
+    async def test_a_binding_to_a_list_the_device_does_not_declare(self, tmp_path: Path):
+        await self._refused(tmp_path, _acl_dataset(ingress_acl="no-such-acl"), "no-such-acl")
+
+    async def test_a_binding_to_another_devices_list(self, tmp_path: Path):
+        dataset = _acl_dataset(ingress_acl="ot-ingress")
+        dataset["interfaces"][0]["device"] = "carrier-a"
+        await self._refused(tmp_path, dataset, "ot-ingress")
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("action", "reject"),
+            ("sequence", 0),
+            ("source_prefix", "10.40.20.1/24"),
+            ("destination_prefix", "2001:db8::/32"),
+        ],
+    )
+    async def test_an_entry_the_model_refuses(self, tmp_path: Path, field: str, value: Any):
+        dataset = _acl_dataset()
+        dataset["access_lists"][0]["entries"][1][field] = value
+        await self._refused(tmp_path, dataset, "ot-ingress")
+
+    async def test_a_sequence_used_twice_in_one_list(self, tmp_path: Path):
+        dataset = _acl_dataset()
+        dataset["access_lists"][0]["entries"][1]["sequence"] = 10
+        await self._refused(tmp_path, dataset, "sequence 10")
+
+    async def test_a_list_declared_twice_on_one_device(self, tmp_path: Path):
+        dataset = _acl_dataset()
+        dataset["access_lists"].append(dict(dataset["access_lists"][0]))
+        await self._refused(tmp_path, dataset, "declared twice")

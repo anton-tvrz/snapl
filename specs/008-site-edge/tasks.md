@@ -249,23 +249,23 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T050 [P] [US1] Extend tests/unit/test_intent/test_schema.py:
+- [x] T050 [P] [US1] Extend tests/unit/test_intent/test_schema.py:
   - `network_acl.yml` loads in Batch 3;
   - the readiness poll also waits for the new node kinds `SecurityAccessList` and `SecurityAccessListEntry` and for `InterfacePhysical.ingress_acl`, not only extension attributes (research R5, #87);
   - the poll times out naming what is missing.
-- [ ] T051 [P] [US1] Extend tests/unit/test_intent/test_seed.py:
+- [x] T051 [P] [US1] Extend tests/unit/test_intent/test_seed.py:
   - `SEED_ORDER` puts `access_lists` after `devices` and before `interfaces`;
   - entries upsert by `(access_list, sequence)`;
   - an interface's `ingress_acl` resolves by `(device, name)`;
   - an unknown ACL raises `IntentValidationError` before any write;
   - seeding site_edge creates nothing that collides with dcfabric's devices, prefixes, ASNs or organization.
-- [ ] T052 [P] [US1] Extend tests/unit/test_intent/test_store.py:
+- [x] T052 [P] [US1] Extend tests/unit/test_intent/test_store.py:
   - `get_desired_state(use_case="site_edge")` maps entries, with `acl_name` from the parent and stringified prefixes, and maps bindings from each interface's `ingress_acl`;
   - every dcfabric device gets both lists empty;
   - the ACL query prefetches relationships (the #33 pattern).
 
-  The node fixtures follow the existing store fixtures' shape. T058 replaces them with C7.
-- [ ] T053 [P] [US1] Write tests/unit/test_intent/test_site_edge_seed.py:
+  The node fixtures follow the existing store fixtures' shape. T058 replaces them with C7. Done: they carry C7's IPNetwork type and its unset-relation shape.
+- [x] T053 [P] [US1] Write tests/unit/test_intent/test_site_edge_seed.py:
   - the seed parses;
   - it declares data-model §6's rule, both entries with explicit `0.0.0.0/0`, and the OT binding;
   - `routing_policies` export the office and OT segments from the site edge and the historian and wan-host subnets from the carrier, in the C10 shape;
@@ -273,13 +273,13 @@
 
 ### Implementation
 
-- [ ] T054 [US1] Write packages/intent/snapl_intent/schemas/network_acl.yml (data-model §1), and extend packages/intent/snapl_intent/infrahub/schema.py's readiness poll.
-- [ ] T055 [US1] Write packages/intent/snapl_intent/seed/site_edge/topology.yml (research R14, data-model §6, routing policy per T053). Add the seed `lab_node_name` = topology pin check to tests/unit/test_containerlab/test_site_edge_topology.py.
-- [ ] T056 [US1] Add the `access_lists` section and the `ingress_acl` resolution to packages/intent/snapl_intent/infrahub/seed.py.
-- [ ] T057 [US1] Add the entry query and the binding mapping to packages/intent/snapl_intent/infrahub/store.py.
-- [ ] T058 [US1] **Needs the lab** C7 (dev stack): provision on an already-seeded dcfabric instance (additive), seed site_edge, and capture the Infrahub responses for both kinds and `ingress_acl`, including the SDK's type for IPNetwork attributes and whether `upstream` is accepted as an interface role (research R20). Replace T052's fixtures with the captures, and add a `wan` choice to `network_interface.yml` if `upstream` is rejected.
-- [ ] T059 [US1] If C10 (T024) showed the policy needs a field `RoutingPolicy` lacks, stop and report it: that is a model change, not seed data (research R18).
-- [ ] T060 [US1] Add the PR F changelog fragment.
+- [x] T054 [US1] Write packages/intent/snapl_intent/schemas/network_acl.yml (data-model §1), and extend packages/intent/snapl_intent/infrahub/schema.py's readiness poll.
+- [x] T055 [US1] Write packages/intent/snapl_intent/seed/site_edge/topology.yml (research R14, data-model §6, routing policy per T053). Add the seed `lab_node_name` = topology pin check to tests/unit/test_containerlab/test_site_edge_topology.py.
+- [x] T056 [US1] Add the `access_lists` section and the `ingress_acl` resolution to packages/intent/snapl_intent/infrahub/seed.py.
+- [x] T057 [US1] Add the entry query and the binding mapping to packages/intent/snapl_intent/infrahub/store.py.
+- [x] T058 [US1] **Needs the lab** C7 (dev stack): provision on an already-seeded dcfabric instance (additive), seed site_edge, and capture the Infrahub responses for both kinds and `ingress_acl`, including the SDK's type for IPNetwork attributes and whether `upstream` is accepted as an interface role (research R20). Replace T052's fixtures with the captures, and add a `wan` choice to `network_interface.yml` if `upstream` is rejected.
+- [x] T059 [US1] If C10 (T024) showed the policy needs a field `RoutingPolicy` lacks, stop and report it: that is a model change, not seed data (research R18). C10 showed it does not: both shapes fit `accept_prefixes` plus `default_action`.
+- [x] T060 [US1] Add the PR F changelog fragment.
 
 **Checkpoint**: `demo.up --use-case site_edge` has everything it needs: lab, schema, seed and schedule.
 

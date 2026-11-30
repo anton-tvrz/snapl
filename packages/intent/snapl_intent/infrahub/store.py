@@ -13,9 +13,12 @@ typically create one via :func:`snapl_intent.infrahub.client.build_client` or
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+from infrahub_sdk.exceptions import SchemaNotFoundError
 
 from snapl_intent.abc import IntentStore
 from snapl_intent.exceptions import (
@@ -28,6 +31,8 @@ from snapl_intent.infrahub.schema import SchemaLoader, discover_schema_batches
 from snapl_intent.infrahub.sdk_errors import sdk_errors_as_domain_errors
 from snapl_intent.infrahub.seed import SeedIngester
 from snapl_intent.models import (
+    AclBinding,
+    AclEntry,
     BGPSession,
     DeleteResult,
     DesiredState,
@@ -57,6 +62,9 @@ DEVICE_KIND = "DcimDevice"
 INTERFACE_KIND = "InterfacePhysical"
 SESSION_KIND = "RoutingBGPSession"
 POLICY_KIND = "RoutingPolicy"
+# Spec 008: a list hangs off its device; its entries hang off the list.
+ACL_KIND = "SecurityAccessList"
+ACL_ENTRY_KIND = "SecurityAccessListEntry"
 
 # Schema namespaces declared in the packaged YAML tree. ``get_schema`` uses
 # this set to filter out Infrahub built-ins (Core*, Builtin*, Profile*) from
@@ -69,7 +77,11 @@ _PROJECT_NAMESPACES: tuple[str, ...] = (
     "Organization",
     "Routing",
     "Business",
+    "Security",
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _is_project_kind(kind: str) -> bool:
@@ -201,8 +213,15 @@ def _policy_names(state: DesiredState) -> set[str]:
     return {name for session in state.bgp_sessions for name in (session.import_policy, session.export_policy) if name}
 
 
-def _group_by_device(nodes: list[Any], device_ids: list[str], *, kind: str) -> dict[str, list[Any]]:
-    """Group children from a ``device__ids`` query onto the queried devices.
+def _text(raw: Any) -> str | None:
+    """An IPNetwork value as text: the SDK may hand back an ``ipaddress`` object."""
+    return None if raw is None or raw == "" else str(raw)
+
+
+def _group_by_device(
+    nodes: list[Any], device_ids: list[str], *, kind: str, parent: str = "device"
+) -> dict[str, list[Any]]:
+    """Group children from a ``<parent>__ids`` query onto the queried parents.
 
     Query membership attributes a child, not peer resolution: with one device
     queried, every child returned is that device's. Across several devices the
@@ -214,7 +233,7 @@ def _group_by_device(nodes: list[Any], device_ids: list[str], *, kind: str) -> d
     grouped: dict[str, list[Any]] = {}
     unattributed: list[str] = []
     for node in nodes:
-        device_ref = device_ids[0] if len(device_ids) == 1 else _peer_id(node, "device")
+        device_ref = device_ids[0] if len(device_ids) == 1 else _peer_id(node, parent)
         if device_ref in queried:
             grouped.setdefault(device_ref, []).append(node)
         else:
@@ -286,13 +305,17 @@ class InfrahubIntentStore(IntentStore):
             "populate_store": True,
         }
         # Independent round-trips, so they overlap (#49).
-        iface_nodes, session_nodes = await asyncio.gather(
+        iface_nodes, session_nodes, acl_nodes = await asyncio.gather(
             self._filters(kind=INTERFACE_KIND, **relation_kwargs),
             self._filters(kind=SESSION_KIND, **relation_kwargs),
+            self._acl_lists(relation_kwargs),
         )
 
         ifaces_by_device = _group_by_device(iface_nodes, device_ids, kind=INTERFACE_KIND)
         sessions_by_device = _group_by_device(session_nodes, device_ids, kind=SESSION_KIND)
+        acls_by_device = _group_by_device(acl_nodes, device_ids, kind=ACL_KIND)
+        entries_by_acl = await self._acl_entries(acl_nodes, branch=resolved_branch)
+        acl_names = {str(acl.id): _value(acl, "name") for acl in acl_nodes}
 
         states: list[DesiredState] = []
         for node in device_nodes:
@@ -309,10 +332,85 @@ class InfrahubIntentStore(IntentStore):
                         self._node_to_bgp_session(session, device_id=device.id)
                         for session in sessions_by_device.get(node_id, [])
                     ],
+                    acl_entries=sorted(
+                        (
+                            self._node_to_acl_entry(entry, device_id=device.id, acl_name=_value(acl, "name"))
+                            for acl in acls_by_device.get(node_id, [])
+                            for entry in entries_by_acl.get(str(acl.id), [])
+                        ),
+                        key=lambda e: (e.acl_name, e.sequence),
+                    ),
+                    acl_bindings=self._bindings(ifaces_by_device.get(node_id, []), device.id, acl_names),
                 )
             )
         await self._attach_policies(states, branch=resolved_branch)
         return states
+
+    async def _acl_lists(self, relation_kwargs: dict[str, Any]) -> list[Any]:
+        """The queried devices' access lists, or none on an SoT not yet given their kind.
+
+        A stack that runs this code before re-provisioning has no ACL kinds, so
+        no ACL intent can exist there. Reading that as "no lists" keeps every
+        other use case's reads working until ``invoke demo.seed`` provisions it.
+        """
+        try:
+            return list(await self._client.filters(kind=ACL_KIND, **relation_kwargs) or [])
+        except SchemaNotFoundError:
+            logger.warning(
+                "%s is not in the Source of Truth's schema: reading no access lists. "
+                "Provision the schema (uv run invoke demo.seed) to hold ACL intent.",
+                ACL_KIND,
+            )
+            return []
+        except Exception:
+            # Every other failure takes the store's one translation path (#62).
+            with sdk_errors_as_domain_errors():
+                raise
+
+    async def _acl_entries(self, acl_nodes: list[Any], *, branch: str) -> dict[str, list[Any]]:
+        """Read every list's entries in one call, grouped by list id (spec 008).
+
+        No list, no read: a use case without ACLs costs nothing more.
+        """
+        if not acl_nodes:
+            return {}
+        acl_ids = [str(acl.id) for acl in acl_nodes]
+        entries = await self._filters(
+            kind=ACL_ENTRY_KIND,
+            branch=branch,
+            access_list__ids=acl_ids,
+            prefetch_relationships=True,
+            populate_store=True,
+        )
+        return _group_by_device(entries, acl_ids, kind=ACL_ENTRY_KIND, parent="access_list")
+
+    @staticmethod
+    def _bindings(ifaces: list[Any], device_id: UUID, acl_names: dict[str, str]) -> list[AclBinding]:
+        """An interface's ``ingress_acl`` is the binding; the list's name comes from this read's lists."""
+        bindings: list[AclBinding] = []
+        for iface in ifaces:
+            acl_id = _peer_id(iface, "ingress_acl")
+            if not acl_id:
+                continue
+            name = acl_names.get(acl_id) or _peer_value(iface, "ingress_acl", "name")
+            if name:
+                bindings.append(
+                    AclBinding(device_id=device_id, interface=_value(iface, "name", default=""), acl_name=name)
+                )
+        return sorted(bindings, key=lambda b: b.interface)
+
+    @staticmethod
+    def _node_to_acl_entry(node: Any, *, device_id: UUID, acl_name: str) -> AclEntry:
+        return AclEntry(
+            id=UUID(str(node.id)),
+            device_id=device_id,
+            acl_name=acl_name,
+            sequence=_value(node, "sequence"),
+            action=_value(node, "action"),
+            source_prefix=_text(_value(node, "source_prefix")),
+            destination_prefix=_text(_value(node, "destination_prefix")),
+            description=_value(node, "description"),
+        )
 
     async def _attach_policies(self, states: list[DesiredState], *, branch: str) -> None:
         """Give each state the routing policies its sessions name (#317).

@@ -1,0 +1,135 @@
+# Infrahub schema — Batch 3: interface access-control lists (spec 008).
+#
+# The whole ACL concept in one project-owned file (research R4):
+#   - SecurityAccessList: a named IPv4 ACL on one device, unique per device.
+#   - SecurityAccessListEntry: one entry of a list, unique per list by sequence.
+#   - InterfacePhysical.ingress_acl: the binding. An interface takes at most one
+#     ingress IPv4 filter, so the cardinality-one relationship is the device's
+#     own constraint.
+#   - DcimDevice.access_lists: the Component side of the list's Parent link, as
+#     DcimDevice.interfaces is for an interface, so deleting a device deletes
+#     its lists and their entries with it.
+#
+# Read into snapl_intent.models.AclEntry and AclBinding. Prefixes are written
+# as IPv4 networks; "any" is an explicit 0.0.0.0/0 (research R2), which the
+# device keeps as written (spec 008 capture C2).
+#
+# Dependencies: Batch 1 (dcim). Batch 3 files load in one call, so the
+# extensions below can name the kinds this file declares.
+---
+# yaml-language-server: $schema=https://schema.infrahub.app/infrahub/schema/latest.json
+version: "1.0"
+
+nodes:
+  - name: AccessList
+    namespace: Security
+    description: "An IPv4 access-control list on one device"
+    label: Access List
+    icon: "mdi:shield-lock-outline"
+    display_label: name__value
+    order_by:
+      - device__name__value
+      - name__value
+    uniqueness_constraints:
+      - [device, name__value]
+    human_friendly_id:
+      - device__name__value
+      - name__value
+    attributes:
+      - name: name
+        kind: Text
+        description: "Name of the list on the device (e.g. ot-ingress)"
+        order_weight: 1000
+      - name: description
+        kind: Text
+        optional: true
+        order_weight: 1100
+    relationships:
+      - name: device
+        peer: DcimDevice
+        identifier: device__access_list
+        optional: false
+        cardinality: one
+        kind: Parent
+        order_weight: 1050
+      - name: entries
+        peer: SecurityAccessListEntry
+        identifier: access_list__entry
+        optional: true
+        cardinality: many
+        kind: Component
+        order_weight: 1200
+
+  - name: AccessListEntry
+    namespace: Security
+    description: "One entry of an access-control list: what it matches and what it does"
+    label: Access List Entry
+    icon: "mdi:format-list-numbered"
+    display_label: sequence__value
+    order_by:
+      - access_list__name__value
+      - sequence__value
+    uniqueness_constraints:
+      - [access_list, sequence__value]
+    attributes:
+      - name: sequence
+        kind: Number
+        description: "Evaluation order within the list, lowest first"
+        order_weight: 1000
+      - name: action
+        kind: Dropdown
+        description: "What a matching packet meets"
+        order_weight: 1100
+        choices:
+          - name: accept
+            label: Accept
+            color: "#A2D9CE"
+          - name: drop
+            label: Drop
+            color: "#F5B7B1"
+      - name: source_prefix
+        kind: IPNetwork
+        optional: true
+        description: "Source to match; unset matches any"
+        order_weight: 1200
+      - name: destination_prefix
+        kind: IPNetwork
+        optional: true
+        description: "Destination to match; unset matches any"
+        order_weight: 1300
+      - name: description
+        kind: Text
+        optional: true
+        order_weight: 1400
+    relationships:
+      - name: access_list
+        peer: SecurityAccessList
+        identifier: access_list__entry
+        optional: false
+        cardinality: one
+        kind: Parent
+        order_weight: 1050
+
+extensions:
+  nodes:
+    - kind: DcimDevice
+      relationships:
+        - name: access_lists
+          peer: SecurityAccessList
+          identifier: device__access_list
+          optional: true
+          cardinality: many
+          kind: Component
+          description: "The device's access-control lists"
+          order_weight: 1700
+    - kind: InterfacePhysical
+      relationships:
+        - name: ingress_acl
+          label: Ingress ACL
+          peer: SecurityAccessList
+          identifier: interface__ingress_acl
+          optional: true
+          cardinality: one
+          kind: Attribute
+          description: "The IPv4 ACL applied to this interface's ingress traffic"
+          order_weight: 1530

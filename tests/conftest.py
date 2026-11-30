@@ -20,16 +20,17 @@ def ready_schema_registry() -> dict:
     """
     import yaml
 
-    from snapl_intent.infrahub.schema import collect_extension_attributes, discover_schema_batches
+    from snapl_intent.infrahub.schema import collect_expected_schema, discover_schema_batches
 
     parsed = [
-        yaml.safe_load(path.read_text()) or {}
+        [yaml.safe_load(path.read_text()) or {} for path in batch]
         for batch in discover_schema_batches(_INTENT_SCHEMAS_ROOT)
-        for path in batch
     ]
+    # Every expected name is listed as an attribute: the poll reads attributes
+    # and relationships alike, so where a name sits does not matter here.
     return {
-        kind: SimpleNamespace(kind=kind, attributes=[SimpleNamespace(name=name) for name in sorted(attrs)])
-        for kind, attrs in collect_extension_attributes(parsed).items()
+        kind: SimpleNamespace(kind=kind, attributes=[SimpleNamespace(name=name) for name in sorted(names)])
+        for kind, names in collect_expected_schema(parsed).items()
     }
 
 

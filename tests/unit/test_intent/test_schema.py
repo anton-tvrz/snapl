@@ -56,6 +56,7 @@ class TestDiscoverSchemaBatches:
         assert "network_device.yml" in names
         assert "network_interface.yml" in names
         assert "business_intent.yml" in names
+        assert "network_acl.yml" in names  # spec 008: the ACL lives in one Batch 3 file (R4)
         assert all(p.suffix == ".yml" for p in project)
 
     def test_batches_are_lexicographically_sorted(self, intent_package_root: Path):
@@ -103,7 +104,7 @@ class TestSchemaLoader:
         result = await loader.load()
 
         assert result.use_case == "dcfabric"
-        assert result.schemas_loaded == 4 + 3 + 3  # base + extensions + project
+        assert result.schemas_loaded == 4 + 3 + 4  # base + extensions + project
 
     async def test_load_raises_schema_error_on_validation_failure(self, intent_package_root: Path):
         client = self._make_client()
@@ -209,7 +210,7 @@ class TestSchemaReadiness:
 
         result = await loader.load()
 
-        assert result.schemas_loaded == 4 + 3 + 3
+        assert result.schemas_loaded == 4 + 3 + 4
         assert client.schema.all.await_count == 2
         # Each poll must force a server refresh — the SDK's cached schema is the
         # thing lagging, so a cache read would loop forever.
@@ -257,6 +258,107 @@ class TestCollectExtensionAttributes:
         # The exact silently-dropped attributes from #87.
         assert "use_case" in expected["DcimDevice"]
         assert "lab_node_name" in expected["DcimDevice"]
+
+
+class TestReadinessCoversNewKindsAndRelationships:
+    """Spec 008 R5: a brand-new kind, or a relationship an extension adds, races
+    registration just as an extension attribute does (#87), so the poll waits
+    for those too."""
+
+    def _expected(self, intent_package_root: Path) -> dict[str, set[str]]:
+        import yaml
+
+        from snapl_intent.infrahub.schema import collect_expected_schema
+
+        batches = discover_schema_batches(intent_package_root / "schemas")
+        parsed = [[yaml.safe_load(p.read_text()) or {} for p in batch] for batch in batches]
+        return collect_expected_schema(parsed)
+
+    def test_the_acl_kinds_and_the_binding_are_expected(self, intent_package_root: Path):
+        expected = self._expected(intent_package_root)
+
+        assert {"name", "description", "device"} <= expected["SecurityAccessList"]
+        assert {"sequence", "action", "source_prefix", "destination_prefix", "description", "access_list"} <= expected[
+            "SecurityAccessListEntry"
+        ]
+        assert "ingress_acl" in expected["InterfacePhysical"]
+        assert "access_lists" in expected["DcimDevice"]
+        # What #87 was about is still waited on.
+        assert {"use_case", "lab_node_name"} <= expected["DcimDevice"]
+
+    def test_only_project_nodes_are_waited_on_as_new_kinds(self, intent_package_root: Path):
+        """Base and extension kinds were there before this load ran, and the
+        relationships earlier batches add to generics predate any seed."""
+        expected = self._expected(intent_package_root)
+        assert "DcimDeviceType" not in expected
+        assert "RoutingPolicy" not in expected
+        assert "DcimGenericDevice" not in expected
+
+    def _client(self, registries: list) -> MagicMock:
+        client = MagicMock()
+        client.schema = MagicMock()
+        client.schema.load = AsyncMock(return_value={"errors": []})
+        client.schema.all = AsyncMock(side_effect=registries)
+        return client
+
+    async def test_the_poll_waits_for_a_new_kind(self, intent_package_root: Path):
+        from tests.conftest import ready_schema_registry
+
+        not_yet = ready_schema_registry()
+        del not_yet["SecurityAccessList"]
+        client = self._client([not_yet, ready_schema_registry()])
+
+        await SchemaLoader(client=client, schemas_root=intent_package_root / "schemas", readiness_interval=0).load()
+
+        assert client.schema.all.await_count == 2
+
+    async def test_a_relationship_registered_as_one_satisfies_the_poll(self, intent_package_root: Path):
+        """The live registry lists relationships apart from attributes."""
+        from types import SimpleNamespace
+
+        from tests.conftest import ready_schema_registry
+
+        registry = ready_schema_registry()
+        iface = registry["InterfacePhysical"]
+        registry["InterfacePhysical"] = SimpleNamespace(
+            kind="InterfacePhysical",
+            attributes=[a for a in iface.attributes if a.name != "ingress_acl"],
+            relationships=[SimpleNamespace(name="ingress_acl")],
+        )
+        client = self._client([registry])
+
+        await SchemaLoader(client=client, schemas_root=intent_package_root / "schemas", readiness_interval=0).load()
+
+        assert client.schema.all.await_count == 1
+
+    async def test_a_timeout_names_the_missing_kind_and_relationship(self, intent_package_root: Path):
+        from types import SimpleNamespace
+
+        from tests.conftest import ready_schema_registry
+
+        registry = ready_schema_registry()
+        del registry["SecurityAccessListEntry"]
+        iface = registry["InterfacePhysical"]
+        registry["InterfacePhysical"] = SimpleNamespace(
+            kind="InterfacePhysical", attributes=[a for a in iface.attributes if a.name != "ingress_acl"]
+        )
+        client = MagicMock()
+        client.schema = MagicMock()
+        client.schema.load = AsyncMock(return_value={"errors": []})
+        client.schema.all = AsyncMock(return_value=registry)
+        loader = SchemaLoader(
+            client=client,
+            schemas_root=intent_package_root / "schemas",
+            readiness_timeout=0.05,
+            readiness_interval=0.01,
+        )
+
+        with pytest.raises(IntentSchemaError) as caught:
+            await loader.load()
+
+        message = str(caught.value)
+        assert "SecurityAccessListEntry" in message
+        assert "ingress_acl" in message
 
 
 # ---------------------------------------------------------------------------

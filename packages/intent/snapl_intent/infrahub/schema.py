@@ -84,21 +84,61 @@ def collect_extension_attributes(schemas: Iterable[dict[str, Any]]) -> dict[str,
     return expected
 
 
-def _live_attribute_names(schema_node: Any) -> set[str]:
-    """Attribute names a live schema node (``NodeSchemaAPI``) exposes."""
-    attributes = getattr(schema_node, "attributes", None) or []
-    return {name for name in (getattr(a, "name", None) for a in attributes) if name}
+def _names(items: Iterable[dict[str, Any]] | None) -> set[str]:
+    return {item["name"] for item in (items or []) if item.get("name")}
+
+
+def collect_expected_schema(batches: Iterable[Iterable[dict[str, Any]]]) -> dict[str, set[str]]:
+    """Map each kind the readiness poll waits for to the names it must expose.
+
+    ``batches`` holds the parsed schema files, batch by batch, in the order
+    ``discover_schema_batches`` returns them. Three things race registration
+    after ``schema.load`` (#87, spec 008 R5):
+
+    - the attributes any file's ``extensions`` add to a kind (#87);
+    - the relationships the project batch's ``extensions`` add (``ingress_acl``);
+    - every node the project batch declares, a kind nothing could see before
+      this load, with its attributes and relationships.
+
+    Base and extension nodes are not waited on as kinds, and the relationships
+    earlier batches add to generics are not either: they predate any seed.
+    """
+    batches = [list(batch) for batch in batches]
+    project = batches[BATCH_PROJECT] if len(batches) > BATCH_PROJECT else []
+    expected = collect_extension_attributes(schema for batch in batches for schema in batch)
+    for schema in project:
+        for node in ((schema or {}).get("extensions") or {}).get("nodes") or []:
+            kind = node.get("kind")
+            names = _names(node.get("relationships"))
+            if kind and names:
+                expected.setdefault(kind, set()).update(names)
+    for schema in project:
+        for node in (schema or {}).get("nodes") or []:
+            if node.get("namespace") and node.get("name"):
+                kind = f"{node['namespace']}{node['name']}"
+                expected.setdefault(kind, set()).update(
+                    _names(node.get("attributes")) | _names(node.get("relationships"))
+                )
+    return expected
+
+
+def _live_names(schema_node: Any) -> set[str]:
+    """Attribute and relationship names a live schema node (``NodeSchemaAPI``) exposes."""
+    fields = list(getattr(schema_node, "attributes", None) or []) + list(
+        getattr(schema_node, "relationships", None) or []
+    )
+    return {name for name in (getattr(f, "name", None) for f in fields) if name}
 
 
 def _unsatisfied_schema(
     registry: Any,
     expected: dict[str, set[str]],
 ) -> dict[str, set[str]]:
-    """Return the expected kind→attributes not yet visible in the live registry."""
+    """Return the expected kind→names not yet visible in the live registry."""
     registry = registry or {}
     missing: dict[str, set[str]] = {}
     for kind, attrs in expected.items():
-        live = _live_attribute_names(registry.get(kind)) if hasattr(registry, "get") else set()
+        live = _live_names(registry.get(kind)) if hasattr(registry, "get") else set()
         absent = attrs - live
         if absent:
             missing[kind] = absent
@@ -160,13 +200,13 @@ class SchemaLoader:
         batches = discover_schema_batches(self._schemas_root)
         total_loaded = 0
         changed = False
-        parsed: list[dict[str, Any]] = []
+        parsed: list[list[dict[str, Any]]] = []
 
         for batch in batches:
+            schemas = [self._parse_yaml(path) for path in batch]
+            parsed.append(schemas)
             if not batch:
                 continue
-            schemas = [self._parse_yaml(path) for path in batch]
-            parsed.extend(schemas)
             try:
                 response = await self._client.schema.load(
                     schemas=schemas,
@@ -182,10 +222,10 @@ class SchemaLoader:
             total_loaded += len(batch)
             changed = changed or _schema_updated(response)
 
-        # Infrahub applies the schema asynchronously; block until the extension
-        # attributes we just loaded are visible so a following seed doesn't race
-        # registration and silently drop them (#87).
-        await self._await_schema_ready(collect_extension_attributes(parsed))
+        # Infrahub applies the schema asynchronously; block until what we just
+        # loaded is visible (new kinds, and what extensions add to old ones) so
+        # a following seed doesn't race registration and silently drop it (#87).
+        await self._await_schema_ready(collect_expected_schema(parsed))
 
         return ProvisionResult(
             use_case=self._use_case,
@@ -194,7 +234,7 @@ class SchemaLoader:
         )
 
     async def _await_schema_ready(self, expected: dict[str, set[str]]) -> None:
-        """Poll the live schema until every expected kind exposes its attributes.
+        """Poll the live schema until every expected kind exposes its attributes and relationships.
 
         Uses ``refresh=True`` so each poll re-fetches from the server (bypassing
         the SDK's cached schema, which is the thing lagging) and leaves the SDK
@@ -219,9 +259,7 @@ class SchemaLoader:
             await asyncio.sleep(self._readiness_interval)
 
         detail = "; ".join(f"{kind}: {', '.join(sorted(attrs))}" for kind, attrs in sorted(missing.items()))
-        raise IntentSchemaError(
-            f"Schema not ready after {self._readiness_timeout}s — attributes not registered: {detail}"
-        )
+        raise IntentSchemaError(f"Schema not ready after {self._readiness_timeout}s — not registered: {detail}")
 
     def _parse_yaml(self, path: Path) -> dict[str, Any]:
         try:
