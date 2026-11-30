@@ -10,6 +10,8 @@ from __future__ import annotations
 import pytest
 
 from tests.unit.test_observability.removal_reports import (
+    ACL_BINDING,
+    ACL_ENTRY,
     BINDING,
     EXTRA_ADDRESS,
     NEIGHBOR,
@@ -118,6 +120,74 @@ class TestProtected:
         plan = _plan("port_with_binding")
         assert plan.is_empty
         assert _refusals(plan) == {PORT: "protected", BINDING: "protected"}
+
+
+class TestAcls:
+    """Spec 008 T061: an ACL entry or binding intent doesn't hold is one whole delete."""
+
+    def test_an_inserted_entry_is_one_delete_of_the_entry(self):
+        plan = _plan("acl_entry")
+        assert [(d.path, d.entity_kind, d.answers) for d in plan.deletes] == [
+            (
+                ACL_ENTRY,
+                "acl_entry",
+                [f"{ACL_ENTRY}/action", f"{ACL_ENTRY}/source_prefix", f"{ACL_ENTRY}/destination_prefix"],
+            ),
+        ]
+        assert plan.refused == []
+
+    def test_an_extra_binding_is_one_delete_of_the_whole_binding(self):
+        """C11: the whole acl/interface entry, not the filter reference under it."""
+        plan = _plan("acl_binding")
+        assert [(d.path, d.entity_kind) for d in plan.deletes] == [(ACL_BINDING, "acl_binding")]
+
+    def test_forward_acl_drift_is_never_planned(self):
+        plan = _plan("acl_forward")
+        assert plan.is_empty
+        assert plan.refused == []
+        assert plan.forward_drift == [item.path for item in reports()["acl_forward"].items]
+
+    def test_unknown_acl_shapes_are_refused_not_guessed_at(self):
+        plan = _plan("acl_unknown_shape")
+        assert plan.is_empty
+        assert len(plan.refused) == 3
+        assert set(_refusals(plan).values()) == {"not_removable"}
+
+    def test_the_factory_filter_and_a_protected_ports_binding_are_refused_as_protected(self):
+        plan = _plan("protected_acls")
+        assert plan.is_empty
+        assert _refusals(plan) == {
+            "/acl/acl-filter[name=cpm][type=ipv4]/entry[sequence-id=10]": "protected",
+            "/acl/interface[interface-id=mgmt0.0]": "protected",
+        }
+
+    def test_the_filters_protected_set_is_read_from_the_field_map(self, monkeypatch):
+        from snapl_observability.structural.diff import ENTITY_FIELD_MAP
+
+        monkeypatch.setitem(ENTITY_FIELD_MAP["acl_entry"], "protected", ("ot-ingress",))
+        plan = _plan("acl_entry")
+        assert plan.is_empty
+        assert _refusals(plan) == {ACL_ENTRY: "protected"}
+
+
+class TestProtectedNames:
+    """One set for the planner and the executor's guard (spec 008 T065)."""
+
+    def test_it_is_the_union_of_the_removable_kinds_protected_names(self):
+        from snapl_observability.structural.diff import ENTITY_FIELD_MAP, removal_protected_names
+
+        assert removal_protected_names() == (
+            *ENTITY_FIELD_MAP["interface"]["protected"],
+            *ENTITY_FIELD_MAP["acl_entry"]["protected"],
+            *ENTITY_FIELD_MAP["acl_binding"]["protected"],
+        )
+        assert set(removal_protected_names()) >= {"mgmt0", "system0", "cpm"}
+
+    def test_it_reads_the_field_map_each_time(self, monkeypatch):
+        from snapl_observability.structural.diff import ENTITY_FIELD_MAP, removal_protected_names
+
+        monkeypatch.setitem(ENTITY_FIELD_MAP["acl_binding"], "protected", ("ethernet-1/9",))
+        assert "ethernet-1/9" in removal_protected_names()
 
 
 class TestPlanWideRules:

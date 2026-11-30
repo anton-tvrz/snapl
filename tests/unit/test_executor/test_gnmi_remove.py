@@ -14,7 +14,13 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-_PROTECTED = ("mgmt0", "system0")
+# The worker passes the union of the field map's protected names (spec 008
+# T065): interfaces, and the factory ACL filter.
+_PROTECTED = ("mgmt0", "system0", "cpm")
+
+# Spec 008 C11: the inserted entry (C4) and the extra binding (C6), whole.
+_ACL_ENTRY = "/acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=5]"
+_ACL_BINDING = "/acl/interface[interface-id=ethernet-1/2.0]"
 
 
 def _check(paths, protected=_PROTECTED):
@@ -28,6 +34,8 @@ _ACCEPTED = [
     "/interface[name=lo1]",
     "/interface[name=ethernet-1/49]/subinterface[index=0]/ipv4/address[ip-prefix=192.0.2.1/31]",
     "/interface[name=ethernet-1/7]/subinterface[index=12]/ipv4/address[ip-prefix=10.0.0.0/8]",
+    _ACL_ENTRY,
+    _ACL_BINDING,
     "/network-instance[name=default]/protocols/bgp/neighbor[peer-address=192.0.2.0]",
     "/network-instance[name=default]/interface[name=ethernet-1/7.0]",
     "/network-instance[name=default]/interface[name=lo0.0]",
@@ -57,6 +65,20 @@ _REFUSED = [
     "/interface[name=ethernet-1/7]x",
     "interface[name=ethernet-1/7]",
     "/interface[name=a]/subinterface[index=0]/x[name=b]",
+    # ACLs (spec 008 contracts C-8): only a whole entry or a whole binding.
+    "/acl",
+    "/acl/acl-filter[name=ot-ingress][type=ipv4]",
+    "/acl/acl-filter[name=ot-ingress][type=ipv6]/entry[sequence-id=5]",
+    "/acl/acl-filter[name=ot-ingress]/entry[sequence-id=5]",
+    "/acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=x]",
+    f"{_ACL_ENTRY}/action",
+    f"{_ACL_ENTRY}/match/ipv4/source-ip",
+    "/acl/interface",
+    "/acl/interface[interface-id=ethernet-1/2]",
+    f"{_ACL_BINDING}/input",
+    # The filter reference alone would leave an interface-ref behind (C11).
+    f"{_ACL_BINDING}/input/acl-filter[name=ot-ingress][type=ipv4]",
+    "/system/acl/control-plane-filter",
 ]
 
 
@@ -85,6 +107,9 @@ class TestProtected:
             "/interface[name=mgmt0]/subinterface[index=0]/ipv4/address[ip-prefix=172.20.21.14/24]",
             "/network-instance[name=default]/interface[name=system0.0]",
             "/network-instance[name=default]/interface[name=mgmt0.0]",
+            # The factory filter's entries, and a binding on a protected port.
+            "/acl/acl-filter[name=cpm][type=ipv4]/entry[sequence-id=10]",
+            "/acl/interface[interface-id=mgmt0.0]",
         ],
     )
     def test_a_protected_interface_is_refused_as_protected(self, path):
@@ -92,6 +117,7 @@ class TestProtected:
 
     def test_a_name_that_merely_starts_like_a_protected_one_is_not_protected(self):
         assert _check(["/interface[name=mgmt01]", "/network-instance[name=default]/interface[name=system01.0]"]) == {}
+        assert _check(["/acl/acl-filter[name=cpm2][type=ipv4]/entry[sequence-id=10]"]) == {}
 
     def test_no_protected_set_refuses_everything(self):
         """Fail closed: an executor built without the field map's set deletes nothing (R5)."""
@@ -206,7 +232,12 @@ class TestRemove:
 
     @pytest.mark.parametrize(
         "fixture",
-        ["remove_response_leaf04_four_entities.json", "remove_response_leaf04_port_and_binding.json"],
+        [
+            "remove_response_leaf04_four_entities.json",
+            "remove_response_leaf04_port_and_binding.json",
+            # Spec 008 C11: the inserted entry and the extra binding, one Set.
+            "remove_response_site_edge_01_acl_entry_and_binding.json",
+        ],
     )
     async def test_the_devices_answer_is_kept_as_it_gave_it(self, make_device, gnmi, mock_gnmi_client, fixture):
         """T039: the device answers one DELETE per path of the one Set, and the result keeps that answer."""

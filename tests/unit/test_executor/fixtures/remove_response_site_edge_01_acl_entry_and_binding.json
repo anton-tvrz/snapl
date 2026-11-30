@@ -1,0 +1,14 @@
+{
+  "timestamp": 1796050968464740997,
+  "prefix": null,
+  "response": [
+    {
+      "path": "acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=5]",
+      "op": "DELETE"
+    },
+    {
+      "path": "acl/interface[interface-id=ethernet-1/2.0]",
+      "op": "DELETE"
+    }
+  ]
+}

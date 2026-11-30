@@ -733,3 +733,73 @@ def test_an_inserted_permit_is_undesired_on_its_values() -> None:
         (f"{entry}/source_prefix", None, "0.0.0.0/0", True),
         (f"{entry}/destination_prefix", None, "0.0.0.0/0", True),
     ]
+
+
+# snapl remove against the captures (spec 008 T061, contracts C-8): what the
+# planner makes of each normalized state, and what the worker's guard admits.
+
+_ACL_CASES = [
+    "applied",
+    "baseline",
+    "deny-deleted",
+    "permit-inserted",
+    "action-flipped",
+    "action-flipped-applied",
+    "binding-removed",
+    "binding-moved",
+]
+
+
+def _acl_plan(case: str):
+    from snapl_observability.structural.removal import plan_removal
+
+    desired = _site_edge_desired()
+    collected = CollectResult(
+        device_id=desired.device.id,
+        device_name=desired.device.name,
+        success=True,
+        data=normalize_srlinux_state(_acl_capture(case)),
+    )
+    return plan_removal(asyncio.run(StructuralObserver().detect_drift(desired, collected)))
+
+
+def test_an_inserted_permit_plans_one_delete_of_its_entry() -> None:
+    """C4: the entry-5 path, answering its three compared fields."""
+    entry = f"{_OT}/entry[sequence-id=5]"
+    plan = _acl_plan("permit-inserted")
+    assert [(d.path, d.entity_kind, d.answers) for d in plan.deletes] == [
+        (
+            entry,
+            "acl_entry",
+            [f"{entry}/action", f"{entry}/source_prefix", f"{entry}/destination_prefix"],
+        )
+    ]
+    assert plan.refused == []
+
+
+def test_an_extra_binding_plans_one_delete_of_the_whole_binding() -> None:
+    """C6 binding-moved: the ethernet-1/2.0 entry goes; the OT binding stays."""
+    plan = _acl_plan("binding-moved")
+    assert plan.delete_paths == ["/acl/interface[interface-id=ethernet-1/2.0]"]
+    assert plan.refused == []
+
+
+@pytest.mark.parametrize("case", _ACL_CASES)
+def test_the_rule_itself_is_never_planned(case: str) -> None:
+    """Entries 10 and 20 and the OT binding are intent: whatever the device holds, no delete names them."""
+    rule = {
+        f"{_OT}/entry[sequence-id=10]",
+        f"{_OT}/entry[sequence-id=20]",
+        "/acl/interface[interface-id=ethernet-1/3.0]",
+    }
+    plan = _acl_plan(case)
+    assert not rule & set(plan.delete_paths)
+    assert not any("name=cpm" in r.entity_path for r in plan.refused), "the factory filter never reaches the plan"
+
+
+@pytest.mark.parametrize("case", _ACL_CASES)
+def test_every_planned_acl_delete_passes_the_workers_guard(case: str) -> None:
+    from snapl_executor.gnmi.executor import check_delete_paths
+    from snapl_observability.structural.diff import removal_protected_names
+
+    assert check_delete_paths(_acl_plan(case).delete_paths, removal_protected_names()) == {}

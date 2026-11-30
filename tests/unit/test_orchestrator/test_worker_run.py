@@ -57,13 +57,21 @@ class TestBuildExecutor:
         with pytest.raises(OrchestratorConfigError, match="SRLINUX_PASSWORD"):
             _build_executor()
 
-    def test_gets_the_field_maps_protected_interfaces(self, monkeypatch):
-        """Spec 013 research R5: one protected list, handed over here and nowhere else."""
-        from snapl_observability.structural.diff import ENTITY_FIELD_MAP
+    def test_gets_the_field_maps_protected_names(self, monkeypatch):
+        """Spec 013 research R5: one protected list, handed over here and nowhere else.
+
+        Since spec 008 (T065) it is every removable kind's: the interfaces and
+        the factory ACL filter.
+        """
+        from snapl_observability.structural.diff import ENTITY_FIELD_MAP, removal_protected_names
 
         monkeypatch.setenv("SRLINUX_PASSWORD", "pw")
         executor = _build_executor()
-        assert executor._protected == tuple(ENTITY_FIELD_MAP["interface"]["protected"])
+        assert executor._protected == removal_protected_names()
+        assert set(executor._protected) >= {
+            *ENTITY_FIELD_MAP["interface"]["protected"],
+            *ENTITY_FIELD_MAP["acl_entry"]["protected"],
+        }
 
     async def test_refuses_every_protected_interface(self, monkeypatch, make_device):
         from snapl_observability.structural.diff import ENTITY_FIELD_MAP
@@ -71,6 +79,12 @@ class TestBuildExecutor:
         monkeypatch.setenv("SRLINUX_PASSWORD", "pw")
         paths = [f"/interface[name={name}]" for name in ENTITY_FIELD_MAP["interface"]["protected"]]
         result = await _build_executor().dry_run_remove(make_device("leaf-04"), paths)
+        assert result.refused == dict.fromkeys(paths, "protected")
+
+    async def test_refuses_the_factory_acl_filter(self, monkeypatch, make_device):
+        monkeypatch.setenv("SRLINUX_PASSWORD", "pw")
+        paths = ["/acl/acl-filter[name=cpm][type=ipv4]/entry[sequence-id=10]"]
+        result = await _build_executor().dry_run_remove(make_device("site-edge-01"), paths)
         assert result.refused == dict.fromkeys(paths, "protected")
 
 

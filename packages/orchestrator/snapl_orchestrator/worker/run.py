@@ -19,7 +19,7 @@ from snapl_intent.infrahub.store import InfrahubIntentStore
 from snapl_observability.audit import BoundedAuditLog
 from snapl_observability.events import EventBus
 from snapl_observability.models import EventType, ObservabilityEvent
-from snapl_observability.structural.diff import ENTITY_FIELD_MAP
+from snapl_observability.structural.diff import removal_protected_names
 from snapl_observability.structural.observer import StructuralObserver
 from snapl_orchestrator.activities import Activities, set_activities
 from snapl_orchestrator.activities.audit import record_audit_event
@@ -257,10 +257,12 @@ def _srlinux_conn_env() -> dict:
 
 def _build_executor():
     # No fixed host: the executor resolves the dial target per device
-    # (lab_node_name, then management_address). The protected interfaces are
-    # the drift field map's own list, so detection, planning and the executor's
-    # delete guard can never disagree (spec 013 FR-004, research R5).
-    return GnmiExecutor(**_srlinux_conn_env(), protected_interfaces=ENTITY_FIELD_MAP["interface"]["protected"])
+    # (lab_node_name, then management_address). The protected names are the
+    # drift field map's own: interfaces and, since spec 008, the factory ACL
+    # filter. So detection, planning and the executor's delete guard can never
+    # disagree (spec 013 FR-004, research R5). The parameter keeps its spec 013
+    # name; it now holds filter names too.
+    return GnmiExecutor(**_srlinux_conn_env(), protected_interfaces=removal_protected_names())
 
 
 def _build_collector():

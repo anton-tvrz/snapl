@@ -98,4 +98,13 @@ A config GET of each exact path found the entity, and a GET of `entry[sequence-i
 | extra binding (C6), whole entity | `/acl/interface[interface-id=ethernet-1/2.0]` |
 | extra binding (C6), the filter reference only | `/acl/interface[interface-id=ethernet-1/2.0]/input/acl-filter[name=ot-ingress][type=ipv4]` |
 
-**For PR G**: spec 013 FR-014 deletes whole entities, and C6 shows an operator's `delete` takes the whole `acl/interface` entry. So the binding's delete shape should be `/acl/interface[interface-id=K]`, not the filter reference that contracts C-8 named. Deleting only the reference would leave an `interface-ref` behind. C11 itself, the device's response to each delete, is still PR G's to capture.
+**For PR G**: spec 013 FR-014 deletes whole entities, and C6 shows an operator's `delete` takes the whole `acl/interface` entry. So the binding's delete shape should be `/acl/interface[interface-id=K]`, not the filter reference that contracts C-8 named. Deleting only the reference would leave an `interface-ref` behind. C11 itself, the device's response to each delete, is below.
+
+### C11: the deletes, sent
+
+**Run**: 2026-11-30, PR G's branch against the site_edge lab with the rule applied as in C2. Output is under `.snapl/lab/2026-11-30/spec008-c11/` in the maintainer's checkout.
+
+- Entry 5 (C4's values) and the `ethernet-1/2.0` binding (C6's) were put back with one gNMI Set `update` at `/`.
+- `GnmiExecutor.remove`, built with the worker's protected set (`removal_protected_names()`), sent both paths as one Set of deletes. The guard admitted both. The device answered one `DELETE` per path (`tests/unit/test_executor/fixtures/remove_response_site_edge_01_acl_entry_and_binding.json`).
+- A config GET afterwards matched the one before: `ot-ingress` holds entries 10 and 20, bound on `ethernet-1/3.0` only. Deleting the whole binding left no `interface-ref` behind.
+- No traffic was sent; the traffic arc with `snapl remove` is T067 and T078.
