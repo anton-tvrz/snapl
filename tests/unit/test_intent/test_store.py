@@ -60,6 +60,7 @@ def _make_interface_node(
     description: str | None = None,
     peer_device: str | None = None,
     peer_interface: str | None = None,
+    ingress_acl: SimpleNamespace | None = None,
 ):
     # Mirrors the live InterfacePhysical shape (#33): the IP lives on an
     # ``ip_addresses`` relation whose peer carries a CIDR ``address``; there
@@ -76,6 +77,56 @@ def _make_interface_node(
         peer_device=_attr(peer_device),
         peer_interface=_attr(peer_interface),
         ip_addresses=_rel_many(ip_peers),
+        ingress_acl=_rel_one_by_id(ingress_acl),
+    )
+
+
+class _UnsetRelation:
+    """An unset cardinality-one relation as the live SDK returns it (spec 008 C7):
+    ``id`` is None and reading ``.peer`` raises."""
+
+    id = None
+
+    @property
+    def peer(self):
+        raise ValueError("Node must have at least one identifier (ID or HFID) to query it.")
+
+
+def _rel_one_by_id(node):
+    """A cardinality-one relation the SDK fills with the peer's id as well as the peer."""
+    if node is None:
+        return _UnsetRelation()
+    return SimpleNamespace(id=node.id, peer=node)
+
+
+def _make_acl_node(*, device_uuid: UUID, name: str, description: str | None = None):
+    """A SecurityAccessList node (spec 008): name and description, under one device."""
+    return SimpleNamespace(
+        id=str(uuid4()),
+        name=_attr(name),
+        description=_attr(description),
+        device=_rel_one_by_id(SimpleNamespace(id=str(device_uuid))),
+    )
+
+
+def _make_acl_entry_node(
+    *,
+    acl,
+    sequence: int,
+    action: str,
+    source_prefix=None,
+    destination_prefix=None,
+    description: str | None = None,
+):
+    """A SecurityAccessListEntry node: its list is a Parent relation."""
+    return SimpleNamespace(
+        id=str(uuid4()),
+        sequence=_attr(sequence),
+        action=_attr(action),
+        source_prefix=_attr(source_prefix),
+        destination_prefix=_attr(destination_prefix),
+        description=_attr(description),
+        access_list=_rel_one_by_id(acl),
     )
 
 
@@ -125,20 +176,24 @@ def _make_policy_node(*, name: str, accept_prefixes: list[str] | None = None, de
     )
 
 
-def _dispatch_filters(mock, *, devices, interfaces=None, sessions=None, policies=None):
+def _dispatch_filters(mock, *, devices, interfaces=None, sessions=None, policies=None, acls=None, acl_entries=None):
     """Route mock ``client.filters`` calls by kind, like the live SDK."""
 
+    by_kind = {
+        "DcimDevice": devices,
+        "InterfacePhysical": interfaces,
+        "RoutingBGPSession": sessions,
+        "SecurityAccessList": acls,
+    }
+
     async def _filters(kind=None, **kwargs):
-        if kind == "DcimDevice":
-            return list(devices)
-        if kind == "InterfacePhysical":
-            return list(interfaces or [])
-        if kind == "RoutingBGPSession":
-            return list(sessions or [])
+        if kind == "SecurityAccessListEntry":
+            wanted = set(kwargs.get("access_list__ids") or [])
+            return [e for e in acl_entries or [] if e.access_list.id in wanted]
         if kind == "RoutingPolicy":
             wanted = set(kwargs.get("name__values") or [])
             return [p for p in policies or [] if p.name.value in wanted]
-        return []
+        return list(by_kind.get(kind) or [])
 
     mock.filters = AsyncMock(name="client.filters", side_effect=_filters)
 
@@ -207,7 +262,7 @@ class TestGetDesiredState:
         """Regression for #31: the schema attribute is management_ip (IPHost,
         CIDR-suffixed); the Device contract carries a prefix-free address."""
         node = _make_device_node(name="spine-01", management="10.0.0.1/24")
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.get_desired_state(use_case="dcfabric")
@@ -220,7 +275,7 @@ class TestGetDesiredState:
         from ipaddress import IPv4Interface
 
         node = _make_device_node(name="spine-01", management=IPv4Interface("10.0.0.1/24"))
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.get_desired_state(use_case="dcfabric")
@@ -229,7 +284,7 @@ class TestGetDesiredState:
 
     async def test_management_ip_missing_yields_empty_address(self, mock_infrahub_client):
         node = _make_device_node(name="spine-01", management=None)
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.get_desired_state(use_case="dcfabric")
@@ -238,7 +293,7 @@ class TestGetDesiredState:
 
     async def test_lab_node_name_mapped(self, mock_infrahub_client):
         node = _make_device_node(name="spine-01", lab_node_name="clab-dcfabric-spine-01")
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.get_desired_state(use_case="dcfabric")
@@ -247,7 +302,7 @@ class TestGetDesiredState:
 
     async def test_lab_node_name_absent_defaults_to_none(self, mock_infrahub_client):
         node = _make_device_node(name="spine-01")
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.get_desired_state(use_case="dcfabric")
@@ -268,7 +323,7 @@ class TestGetDesiredState:
         assert kwargs.get("role__value") == "spine" or kwargs.get("role") == "spine"
 
     async def test_filters_by_use_case(self, mock_infrahub_client):
-        mock_infrahub_client.filters.return_value = [_make_device_node(name="spine-01", use_case="dcfabric")]
+        _dispatch_filters(mock_infrahub_client, devices=[_make_device_node(name="spine-01", use_case="dcfabric")])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         await store.get_desired_state(use_case="dcfabric")
@@ -494,8 +549,9 @@ class TestRelationshipQueries:
         await store.get_desired_state(use_case="dcfabric")
 
         calls = {c.kwargs.get("kind"): c.kwargs for c in mock_infrahub_client.filters.await_args_list}
-        assert set(calls) == {"DcimDevice", "InterfacePhysical", "RoutingBGPSession"}
-        for kind in ("InterfacePhysical", "RoutingBGPSession"):
+        # No list, so no entry read (spec 008).
+        assert set(calls) == {"DcimDevice", "InterfacePhysical", "RoutingBGPSession", "SecurityAccessList"}
+        for kind in ("InterfacePhysical", "RoutingBGPSession", "SecurityAccessList"):
             kwargs = calls[kind]
             assert kwargs.get("device__ids") == [str(dev_uuid)]
             assert kwargs.get("prefetch_relationships") is True
@@ -1057,7 +1113,7 @@ class TestUseCaseIsolation:
     async def test_get_desired_state_returns_only_sdk_result_for_use_case(self, mock_infrahub_client):
         dev_uuid = uuid4()
         dcfabric_node = _make_device_node(name="spine-01", use_case="dcfabric", device_id=dev_uuid)
-        mock_infrahub_client.filters.return_value = [dcfabric_node]
+        _dispatch_filters(mock_infrahub_client, devices=[dcfabric_node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.get_desired_state(use_case="dcfabric")
@@ -1106,7 +1162,7 @@ class TestDeleteDevice:
 
     async def test_delete_device_returns_delete_result(self, mock_infrahub_client):
         node, dev_uuid = self._make_deletable_node()
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.delete_device(dev_uuid)
@@ -1117,7 +1173,7 @@ class TestDeleteDevice:
 
     async def test_delete_device_counts_children_in_records_removed(self, mock_infrahub_client):
         node, dev_uuid = self._make_deletable_node(num_interfaces=3, num_sessions=2)
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         result = await store.delete_device(dev_uuid)
@@ -1127,7 +1183,7 @@ class TestDeleteDevice:
 
     async def test_delete_device_calls_node_delete_once(self, mock_infrahub_client):
         node, dev_uuid = self._make_deletable_node()
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         await store.delete_device(dev_uuid)
@@ -1136,7 +1192,7 @@ class TestDeleteDevice:
 
     async def test_delete_device_queries_with_prefetch(self, mock_infrahub_client):
         node, dev_uuid = self._make_deletable_node()
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         await store.delete_device(dev_uuid)
@@ -1154,7 +1210,7 @@ class TestDeleteDevice:
     async def test_delete_device_sdk_failure_raises_deletion_error(self, mock_infrahub_client):
         node, dev_uuid = self._make_deletable_node()
         node.delete = AsyncMock(side_effect=Exception("lock conflict"))
-        mock_infrahub_client.filters.return_value = [node]
+        _dispatch_filters(mock_infrahub_client, devices=[node])
         store = InfrahubIntentStore(client=mock_infrahub_client)
 
         with pytest.raises(IntentDeletionError):
@@ -1225,14 +1281,19 @@ class TestChildQueriesOverlap:
         import asyncio
 
         node = _make_device_node(name="spine-01")
-        started = {"InterfacePhysical": asyncio.Event(), "RoutingBGPSession": asyncio.Event()}
+        # The access lists (spec 008) are a third read on the same path.
+        started = {
+            "InterfacePhysical": asyncio.Event(),
+            "RoutingBGPSession": asyncio.Event(),
+            "SecurityAccessList": asyncio.Event(),
+        }
 
         async def _filters(kind=None, **_kwargs):
             if kind == "DcimDevice":
                 return [node]
             started[kind].set()
-            other = next(event for name, event in started.items() if name != kind)
-            await asyncio.wait_for(other.wait(), timeout=2)
+            others = [event.wait() for name, event in started.items() if name != kind]
+            await asyncio.wait_for(asyncio.gather(*others), timeout=2)
             return []
 
         mock_infrahub_client.filters = AsyncMock(side_effect=_filters)
@@ -1273,3 +1334,172 @@ class TestSchemaVersionAndUseCase:
 
         assert schema.use_case == "a-use-case-with-no-seed"
         assert schema.entities == ["DcimDevice"]
+
+
+# ---------------------------------------------------------------------------
+# Spec 008 — access lists and their bindings
+# ---------------------------------------------------------------------------
+
+
+class TestAccessLists:
+    def _site_edge(self):
+        import ipaddress
+
+        dev_uuid = uuid4()
+        device = _make_device_node(name="site-edge-01", role="edge", use_case="site_edge", device_id=dev_uuid)
+        acl = _make_acl_node(device_uuid=dev_uuid, name="ot-ingress")
+        entries = [
+            # The SDK may hand an IPNetwork back as an ipaddress object; the model takes text.
+            _make_acl_entry_node(
+                acl=acl,
+                sequence=20,
+                action="drop",
+                source_prefix=ipaddress.IPv4Network("0.0.0.0/0"),
+                destination_prefix="0.0.0.0/0",
+            ),
+            _make_acl_entry_node(
+                acl=acl,
+                sequence=10,
+                action="accept",
+                source_prefix="10.40.20.0/24",
+                destination_prefix=ipaddress.IPv4Network("10.50.10.0/24"),
+                description="OT to historian",
+            ),
+        ]
+        ot = _make_interface_node(device_uuid=dev_uuid, name="ethernet-1/3", ip="10.40.20.1/24", ingress_acl=acl)
+        office = _make_interface_node(device_uuid=dev_uuid, name="ethernet-1/2", ip="10.40.10.1/24")
+        return dev_uuid, device, acl, entries, [ot, office]
+
+    async def test_entries_and_bindings_are_mapped(self, mock_infrahub_client):
+        dev_uuid, device, acl, entries, ifaces = self._site_edge()
+        _dispatch_filters(mock_infrahub_client, devices=[device], interfaces=ifaces, acls=[acl], acl_entries=entries)
+
+        [state] = await InfrahubIntentStore(client=mock_infrahub_client).get_desired_state(use_case="site_edge")
+
+        assert [
+            (e.acl_name, e.sequence, e.action, e.source_prefix, e.destination_prefix) for e in state.acl_entries
+        ] == [
+            ("ot-ingress", 10, "accept", "10.40.20.0/24", "10.50.10.0/24"),
+            ("ot-ingress", 20, "drop", "0.0.0.0/0", "0.0.0.0/0"),
+        ]
+        assert all(e.device_id == dev_uuid for e in state.acl_entries)
+        assert state.acl_entries[0].id == UUID(entries[1].id)
+        assert state.acl_entries[0].description == "OT to historian"
+        assert [(b.device_id, b.interface, b.acl_name) for b in state.acl_bindings] == [
+            (dev_uuid, "ethernet-1/3", "ot-ingress")
+        ]
+
+    async def test_the_reads_prefetch_and_entries_are_read_by_list(self, mock_infrahub_client):
+        _dev_uuid, device, acl, entries, ifaces = self._site_edge()
+        _dispatch_filters(mock_infrahub_client, devices=[device], interfaces=ifaces, acls=[acl], acl_entries=entries)
+
+        await InfrahubIntentStore(client=mock_infrahub_client).get_desired_state(use_case="site_edge", branch="b1")
+
+        calls = {c.kwargs.get("kind"): c.kwargs for c in mock_infrahub_client.filters.await_args_list}
+        assert calls["SecurityAccessList"]["device__ids"] == [device.id]
+        assert calls["SecurityAccessListEntry"]["access_list__ids"] == [acl.id]
+        for kind in ("SecurityAccessList", "SecurityAccessListEntry"):
+            assert calls[kind]["prefetch_relationships"] is True
+            assert calls[kind]["populate_store"] is True
+            assert calls[kind]["branch"] == "b1"
+
+    async def test_a_device_without_lists_gets_both_empty(self, mock_infrahub_client):
+        node = _make_device_node(name="spine-01")
+        iface = _make_interface_node(device_uuid=UUID(node.id), name="ethernet-1/1", ip="10.10.1.0/31")
+        _dispatch_filters(mock_infrahub_client, devices=[node], interfaces=[iface])
+
+        [state] = await InfrahubIntentStore(client=mock_infrahub_client).get_desired_state(use_case="dcfabric")
+
+        assert state.acl_entries == []
+        assert state.acl_bindings == []
+
+    async def test_each_device_gets_only_its_own_lists(self, mock_infrahub_client):
+        _dev_uuid, device, acl, entries, ifaces = self._site_edge()
+        other_uuid = uuid4()
+        other = _make_device_node(name="carrier-a", role="core", use_case="site_edge", device_id=other_uuid)
+        other_acl = _make_acl_node(device_uuid=other_uuid, name="carrier-in")
+        other_entry = _make_acl_entry_node(acl=other_acl, sequence=5, action="accept", source_prefix="0.0.0.0/0")
+        _dispatch_filters(
+            mock_infrahub_client,
+            devices=[device, other],
+            interfaces=ifaces,
+            acls=[acl, other_acl],
+            acl_entries=[*entries, other_entry],
+        )
+
+        states = await InfrahubIntentStore(client=mock_infrahub_client).get_desired_state(use_case="site_edge")
+
+        by_name = {s.device.name: s for s in states}
+        assert {e.acl_name for e in by_name["site-edge-01"].acl_entries} == {"ot-ingress"}
+        assert [(e.acl_name, e.sequence, e.destination_prefix) for e in by_name["carrier-a"].acl_entries] == [
+            ("carrier-in", 5, None)
+        ]
+
+    async def test_an_entry_naming_no_queried_list_fails_closed(self, mock_infrahub_client):
+        """As for interfaces (#46): left out, it would read as live-only config to remove."""
+        dev_uuid, device, acl, entries, ifaces = self._site_edge()
+        # Two lists, so the entry's own list id decides; with one, the query alone does.
+        second = _make_acl_node(device_uuid=dev_uuid, name="office-ingress")
+        stray = _make_acl_entry_node(acl=SimpleNamespace(id=str(uuid4())), sequence=30, action="drop")
+
+        async def _filters(kind=None, **kwargs):
+            return {
+                "DcimDevice": [device],
+                "InterfacePhysical": ifaces,
+                "SecurityAccessList": [acl, second],
+                "SecurityAccessListEntry": [*entries, stray],
+            }.get(kind, [])
+
+        mock_infrahub_client.filters = AsyncMock(side_effect=_filters)
+
+        with pytest.raises(IntentAttributionError, match="SecurityAccessListEntry"):
+            await InfrahubIntentStore(client=mock_infrahub_client).get_desired_state(use_case="site_edge")
+
+
+async def test_get_schema_keeps_the_security_kinds(mock_infrahub_client):
+    mock_infrahub_client.schema.all.return_value = {
+        "DcimDevice": _schema_kind("DcimDevice"),
+        "SecurityAccessList": _schema_kind("SecurityAccessList"),
+        "SecurityAccessListEntry": _schema_kind("SecurityAccessListEntry"),
+    }
+
+    result = await InfrahubIntentStore(client=mock_infrahub_client).get_schema("site_edge")
+
+    assert {"SecurityAccessList", "SecurityAccessListEntry"} <= set(result.entities)
+
+
+class TestAnSoTWithoutTheAclSchema:
+    """A stack that runs this code before re-provisioning has no ACL kinds yet.
+    Then no ACL intent can exist, so every device reads with none; failing the
+    whole read would stop dcfabric's scans until someone re-seeds (spec 008, T058)."""
+
+    def _client(self, mock, *, missing: str):
+        from infrahub_sdk.exceptions import SchemaNotFoundError
+
+        node = _make_device_node(name="spine-01")
+        iface = _make_interface_node(device_uuid=UUID(node.id), name="ethernet-1/1", ip="10.10.1.0/31")
+
+        async def _filters(kind=None, **_kwargs):
+            if kind == missing:
+                raise SchemaNotFoundError(identifier=kind)
+            return {"DcimDevice": [node], "InterfacePhysical": [iface]}.get(kind, [])
+
+        mock.filters = AsyncMock(side_effect=_filters)
+        return mock
+
+    async def test_devices_read_with_no_lists_and_a_warning(self, mock_infrahub_client, caplog):
+        client = self._client(mock_infrahub_client, missing="SecurityAccessList")
+
+        with caplog.at_level("WARNING", logger="snapl_intent.infrahub.store"):
+            [state] = await InfrahubIntentStore(client=client).get_desired_state(use_case="dcfabric")
+
+        assert [i.name for i in state.interfaces] == ["ethernet-1/1"]
+        assert (state.acl_entries, state.acl_bindings) == ([], [])
+        assert "SecurityAccessList" in caplog.text
+        assert "provision" in caplog.text.lower()
+
+    async def test_any_other_missing_kind_still_fails_the_read(self, mock_infrahub_client):
+        client = self._client(mock_infrahub_client, missing="InterfacePhysical")
+
+        with pytest.raises(IntentConnectionError, match="InterfacePhysical"):
+            await InfrahubIntentStore(client=client).get_desired_state(use_case="dcfabric")

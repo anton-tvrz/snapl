@@ -151,3 +151,19 @@ def test_every_host_sets_its_address_and_default_route(nodes: dict, name: str, a
     lines = nodes[name].get("exec", [])
     assert f"ip addr add {address} dev eth1" in lines, name
     assert f"ip route replace default via {gateway} dev eth1" in lines, name
+
+
+# ``lab_node_name`` is the gNMI dial target (#96): the seed's must be the pins
+# above, the same registry split across two files, or every apply fails (T055).
+SEED_PATH = _ROOT / "packages" / "intent" / "snapl_intent" / "seed" / "site_edge" / "topology.yml"
+
+
+def test_the_seed_dials_each_router_at_its_pin() -> None:
+    seed = yaml.safe_load(SEED_PATH.read_text())
+    assert {device["name"]: device["lab_node_name"] for device in seed["devices"]} == ROUTERS
+
+
+def test_the_seed_dial_targets_are_addresses_not_hostnames() -> None:
+    seed = yaml.safe_load(SEED_PATH.read_text())
+    for device in seed["devices"]:
+        IPv4Address(device["lab_node_name"])

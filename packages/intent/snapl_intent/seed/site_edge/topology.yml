@@ -1,0 +1,165 @@
+# site_edge seed — one site edge router, one carrier, a segmentation rule (spec 008).
+#
+# The OT segment may reach the historian subnet across the WAN and nothing
+# else; the office segment is unrestricted. The rule is the ACL `ot-ingress`,
+# bound to the OT port's ingress. Self-contained like test_edge: it declares
+# its own organization, location and AS records, so it seeds beside a seeded
+# dcfabric without updating any of dcfabric's (FR-015).
+#
+# Addressing (research R14, intent-only apart from lab_node_name):
+#   - Management:   10.40.254.0/24   (site-edge-01 .11, carrier-a .21)
+#   - Loopbacks:    site 10.40.0.1/32, carrier 10.41.0.1/32
+#   - WAN link:     10.41.1.0/31     (site .0, carrier .1)
+#   - Office:       10.40.10.0/24    (gateway .1 on site-edge-01:ethernet-1/2)
+#   - OT:           10.40.20.0/24    (gateway .1 on site-edge-01:ethernet-1/3)
+#   - Historian:    10.50.10.0/24    (gateway .1 on carrier-a:ethernet-1/2)
+#   - Other WAN:    10.50.99.0/24    (gateway .1 on carrier-a:ethernet-1/3)
+#   - ASNs:         site edge 65210, carrier-a 64610
+#
+# Routing (capture C10): each side exports its own subnets by exact match and
+# rejects the rest, and imports everything. eBGP accepts nothing without an
+# import policy, so `accept-all` is what lets the segments reach each other.
+#
+# ``lab_node_name`` is the gNMI dial target (#96): each router's static pin
+# from containerlab/site_edge.yml. tests/unit/test_containerlab/
+# test_site_edge_topology.py fails if the two files drift apart.
+---
+
+organization:
+  name: "snapl Site Edge"
+  description: "Site edge use case: a segmented site behind one WAN link"
+
+manufacturer:
+  name: "Nokia"
+  description: "Nokia Corporation — SR Linux network operating system"
+
+location:
+  name: "Site Edge Lab"
+  shortname: "site-edge-lab"
+  description: "Local OrbStack / Docker site edge lab"
+
+platform:
+  name: "Nokia SR Linux"
+  description: "Nokia Service Router Linux"
+  nornir_platform: "srlinux"
+  napalm_driver: "srl"
+  containerlab_os: "nokia_srlinux"
+  ansible_network_os: "nokia.srlinux.srlinux"
+  netmiko_device_type: "nokia_srl"
+
+device_types:
+  - name: "7220 IXR-D2"
+    description: "Nokia 7220 IXR-D2 — Leaf"
+    part_number: "7220-IXR-D2"
+    manufacturer: "Nokia"
+
+autonomous_systems:
+  - name: "site-edge-01 AS"
+    asn: 65210
+    description: "Site edge autonomous system"
+    organization: "snapl Site Edge"
+  - name: "carrier-a AS"
+    asn: 64610
+    description: "Carrier autonomous system"
+    organization: "snapl Site Edge"
+
+vrfs:
+  - name: "default"
+    description: "Global routing table / default VRF"
+
+ip_prefixes:
+  - prefix: "10.40.254.0/24"
+    description: "site_edge management network"
+    status: active
+  - prefix: "10.40.10.0/24"
+    description: "Office segment"
+    status: active
+  - prefix: "10.40.20.0/24"
+    description: "OT segment"
+    status: active
+  - prefix: "10.41.1.0/31"
+    description: "WAN link"
+    status: active
+  - prefix: "10.50.10.0/24"
+    description: "Historian subnet, across the WAN"
+    status: active
+  - prefix: "10.50.99.0/24"
+    description: "Other WAN destination"
+    status: active
+
+devices:
+  - name: site-edge-01
+    role: edge
+    status: active
+    use_case: site_edge
+    device_type: "7220 IXR-D2"
+    location: "site-edge-lab"
+    platform: "Nokia SR Linux"
+    management_ip: "10.40.254.11/24"
+    lab_node_name: "172.20.22.11"  # clab-site-edge-site-edge-01
+    asn: 65210
+    description: "Site edge router"
+  - name: carrier-a
+    role: core
+    status: active
+    use_case: site_edge
+    device_type: "7220 IXR-D2"
+    location: "site-edge-lab"
+    platform: "Nokia SR Linux"
+    management_ip: "10.40.254.21/24"
+    lab_node_name: "172.20.22.21"  # clab-site-edge-carrier-a
+    asn: 64610
+    description: "Carrier, standing in for the WAN underlay"
+
+# The rule. Entry 20's explicit deny is what blocks: the device's implicit
+# default is accept (capture C10).
+access_lists:
+  - device: site-edge-01
+    name: ot-ingress
+    description: "OT segment may reach the historian subnet and nothing else across the WAN"
+    entries:
+      - {sequence: 10, action: accept, source_prefix: "10.40.20.0/24", destination_prefix: "10.50.10.0/24", description: "OT to historian"}
+      - {sequence: 20, action: drop, source_prefix: "0.0.0.0/0", destination_prefix: "0.0.0.0/0", description: "deny OT to anything else"}
+
+interfaces:
+  - {device: site-edge-01, name: ethernet-1/1, role: upstream, ip_address: "10.41.1.0/31", peer_device: carrier-a, peer_interface: ethernet-1/1, description: "WAN to carrier-a:ethernet-1/1"}
+  - {device: site-edge-01, name: ethernet-1/2, role: access, ip_address: "10.40.10.1/24", description: "Office segment"}
+  - {device: site-edge-01, name: ethernet-1/3, role: access, ip_address: "10.40.20.1/24", description: "OT segment", ingress_acl: ot-ingress}
+  - {device: site-edge-01, name: lo0, role: loopback, ip_address: "10.40.0.1/32", description: "Router ID site-edge-01"}
+  - {device: carrier-a, name: ethernet-1/1, role: upstream, ip_address: "10.41.1.1/31", peer_device: site-edge-01, peer_interface: ethernet-1/1, description: "WAN to site-edge-01:ethernet-1/1"}
+  - {device: carrier-a, name: ethernet-1/2, role: access, ip_address: "10.50.10.1/24", description: "Historian subnet"}
+  - {device: carrier-a, name: ethernet-1/3, role: access, ip_address: "10.50.99.1/24", description: "Other WAN destination"}
+  - {device: carrier-a, name: lo0, role: loopback, ip_address: "10.41.0.1/32", description: "Router ID carrier-a"}
+
+routing_policies:
+  - name: "export-site"
+    description: "Advertise the office and OT segments, nothing else"
+    accept_prefixes: ["10.40.10.0/24", "10.40.20.0/24"]
+    default_action: reject
+  - name: "export-carrier"
+    description: "Advertise the historian and other WAN subnets, nothing else"
+    accept_prefixes: ["10.50.10.0/24", "10.50.99.0/24"]
+    default_action: reject
+  - name: "accept-all"
+    description: "Accept every route the peer advertises"
+    accept_prefixes: []
+    default_action: accept
+
+bgp_peer_groups:
+  - name: "site-wan"
+    description: "The site edge's eBGP session to its carrier"
+    address_family: ipv4
+    send_community: true
+    import_policies: "accept-all"
+    export_policies: "export-site"
+  - name: "carrier-site"
+    description: "The carrier's eBGP session to the site edge"
+    address_family: ipv4
+    send_community: true
+    import_policies: "accept-all"
+    export_policies: "export-carrier"
+
+# One session, seeded on both ends: a session reaches only its local_device (#311).
+bgp_sessions:
+  - {description: "site-edge-01 <-> carrier-a eBGP", session_type: EXTERNAL, role: upstream, local_device: site-edge-01, remote_device: carrier-a, local_as: 65210, remote_as: 64610, local_ip: "10.41.1.0/31", remote_ip: "10.41.1.1/31", peer_group: site-wan}
+  - {description: "carrier-a <-> site-edge-01 eBGP", session_type: EXTERNAL, role: peering, local_device: carrier-a, remote_device: site-edge-01, local_as: 64610, remote_as: 65210, local_ip: "10.41.1.1/31", remote_ip: "10.41.1.0/31", peer_group: carrier-site}

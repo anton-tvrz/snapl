@@ -32,7 +32,7 @@ New file `packages/intent/snapl_intent/schemas/network_acl.yml`.
 | --- | --- | --- | --- |
 | `name` | Text | no | e.g. `ot-ingress` |
 | `description` | Text | yes | |
-| `device` | relationship → `DcimDevice`, cardinality one | no | owning device |
+| `device` | relationship → `DcimDevice`, cardinality one, Parent | no | owning device |
 | `entries` | relationship → `SecurityAccessListEntry`, cardinality many, Component | yes | |
 
 Uniqueness: `[device, name__value]`. An ACL name is unique per device, not globally.
@@ -56,7 +56,19 @@ Uniqueness: `[access_list, sequence__value]`.
 | --- | --- | --- | --- | --- |
 | `ingress_acl` | `SecurityAccessList` | one | yes | the binding. At most one ingress IPv4 filter per interface. |
 
-Readiness: `SchemaLoader` must wait for both new kinds, and for this relationship, before a seed may run (R5, #87).
+### DcimDevice extension (in the same file)
+
+| Relationship | Peer | Cardinality | Optional | Notes |
+| --- | --- | --- | --- | --- |
+| `access_lists` | `SecurityAccessList` | many, Component | yes | the other side of the list's Parent link, as `DcimDevice.interfaces` is for an interface, so deleting a device deletes its lists and their entries. |
+
+Readiness: `SchemaLoader` must wait for both new kinds, and for these relationships, before a seed may run (R5, #87). It waits for every node the project batch declares and every relationship its extensions add, with their attributes and relationships, and a timeout names what is missing.
+
+Observed on the dev stack (capture C7, 2026-11-30):
+- An IPNetwork value comes back as `ipaddress.IPv4Network`; the store stringifies it.
+- An unset `ingress_acl` is a relation with `id` None whose `.peer` raises; the store reads it by id.
+- `InterfacePhysical.role` takes the base choices merged with the extension's, so `upstream` is accepted (R20 needs no `wan` choice).
+- On an SoT without these kinds, the store reads every device with no lists and logs a warning, so other use cases keep working until `invoke demo.seed` provisions them.
 
 ---
 

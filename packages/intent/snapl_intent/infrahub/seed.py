@@ -33,13 +33,14 @@ import contextlib
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import yaml
 from pydantic import ValidationError
 
 from snapl_intent.exceptions import IntentValidationError
 from snapl_intent.infrahub.sdk_errors import sdk_errors_as_domain_errors
-from snapl_intent.models import RoutingPolicy, SeedResult
+from snapl_intent.models import AclEntry, RoutingPolicy, SeedResult
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -58,6 +59,7 @@ SEED_ORDER: list[str] = [
     "vrfs",
     "ip_prefixes",
     "devices",
+    "access_lists",  # spec 008: before the interfaces whose ingress_acl names them
     "interfaces",
     "routing_policies",  # before the peer groups that name them (#317)
     "bgp_peer_groups",  # Milestone D — handled by _seed_bgp_peer_groups (shadow copies)
@@ -69,6 +71,13 @@ SEED_DEFERRED: list[str] = []
 
 # Sections that need bespoke BGP logic rather than the generic _upsert_item path.
 _BGP_SECTIONS: frozenset[str] = frozenset({"bgp_peer_groups", "bgp_sessions"})
+
+# Spec 008: an access list carries its entries inline, and an interface binds one
+# by name on its own device (``ingress_acl``). Both need bespoke handling.
+ACL_KIND = "SecurityAccessList"
+ACL_ENTRY_KIND = "SecurityAccessListEntry"
+_ACL_LIST_FIELDS: tuple[str, ...] = ("name", "description")
+_ACL_ENTRY_FIELDS: tuple[str, ...] = ("sequence", "action", "source_prefix", "destination_prefix", "description")
 
 
 DEVICE_REQUIRED_FIELDS: tuple[str, ...] = (
@@ -157,6 +166,20 @@ _SECTIONS: dict[str, _Section] = {
 logger = logging.getLogger(__name__)
 
 
+def _split_ingress_acl(
+    item: dict[str, Any], acl_ids: Mapping[tuple[str, str], str]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Take an interface row's ``ingress_acl`` name out, as the bound list's id.
+
+    Validation has already refused a name its device does not declare.
+    """
+    row = dict(item)
+    name = row.pop("ingress_acl", None)
+    if not name:
+        return row, {}
+    return row, {"ingress_acl": acl_ids[(row["device"], name)]}
+
+
 def load_seed_file(path: Path) -> dict[str, Any]:
     """Parse a seed YAML file into a plain dict.
 
@@ -216,20 +239,27 @@ class SeedIngester:
         devices_created = 0
         devices_updated = 0
         total_records = 0
+        acl_ids: dict[tuple[str, str], str] = {}
 
         for section_name in SEED_ORDER:
             if section_name not in dataset:
                 continue
             if section_name in _BGP_SECTIONS:
                 continue  # handled below via dedicated BGP methods
+            if section_name == "access_lists":
+                acl_ids, acl_count = await self._seed_access_lists(dataset["access_lists"], branch=branch)
+                total_records += acl_count
+                continue
             section = _SECTIONS[section_name]
             items = self._items_for_section(section, dataset[section_name])
-            for item in items:
+            for raw_item in items:
+                item, relations = _split_ingress_acl(raw_item, acl_ids)
                 created = await self._upsert_item(
                     section=section,
                     item=item,
                     branch=branch,
                     namespace_id=namespace_id,
+                    relations=relations,
                 )
                 total_records += 1
                 if section_name == "devices":
@@ -301,6 +331,7 @@ class SeedIngester:
                     field=missing[0],
                 )
         SeedIngester._validate_policies(dataset)
+        SeedIngester._validate_access_lists(dataset)
 
     @staticmethod
     def _validate_policies(dataset: dict[str, Any]) -> None:
@@ -329,6 +360,97 @@ class SeedIngester:
                     )
 
     @staticmethod
+    def _validate_access_lists(dataset: dict[str, Any]) -> None:
+        """Refuse what the device or the model would refuse, before anything is written (spec 008).
+
+        A list is named once per device; its entries pass ``AclEntry`` and use
+        each sequence once; an interface binds only a list its own device declares.
+        """
+        declared: set[tuple[str, str]] = set()
+        for acl in dataset.get("access_lists") or []:
+            device, name = acl.get("device"), acl.get("name")
+            if not device or not name:
+                raise IntentValidationError("an access list needs a device and a name", field="access_lists")
+            if (device, name) in declared:
+                raise IntentValidationError(f"access list {name!r} declared twice on {device}", field="access_lists")
+            declared.add((device, name))
+            sequences: set[int] = set()
+            for entry in acl.get("entries") or []:
+                try:
+                    model = AclEntry(id=uuid4(), device_id=uuid4(), acl_name=name, **entry)
+                except (ValidationError, TypeError) as exc:
+                    raise IntentValidationError(
+                        f"access list {name!r} on {device}: entry {entry.get('sequence')!r} is not valid: {exc}",
+                        field="access_lists",
+                    ) from exc
+                if model.sequence in sequences:
+                    raise IntentValidationError(
+                        f"access list {name!r} on {device}: sequence {model.sequence} is used twice",
+                        field="access_lists",
+                    )
+                sequences.add(model.sequence)
+        for iface in dataset.get("interfaces") or []:
+            bound = iface.get("ingress_acl")
+            if bound and (iface.get("device"), bound) not in declared:
+                raise IntentValidationError(
+                    f"interface {iface.get('device')}:{iface.get('name')} binds ingress_acl={bound!r}, "
+                    "which its device does not declare under access_lists",
+                    field="ingress_acl",
+                )
+
+    async def _seed_access_lists(
+        self, declarations: list[dict[str, Any]], *, branch: str
+    ) -> tuple[dict[tuple[str, str], str], int]:
+        """Upsert each list on its device, then its entries by (list, sequence).
+
+        Returns the ``(device, list name) -> id`` map the interfaces bind
+        through, and the number of records written. Additive like the rest of
+        the seed: an entry dropped from the file stays until removed in the SoT.
+        """
+        ids: dict[tuple[str, str], str] = {}
+        count = 0
+        for acl in declarations:
+            device_id = await self._device_id(acl["device"])
+            payload = {k: acl[k] for k in _ACL_LIST_FIELDS if k in acl} | {"device": device_id}
+            acl_id = await self._upsert_node(
+                ACL_KIND, {"device__ids": [device_id], "name__value": acl["name"]}, payload, branch=branch
+            )
+            ids[(acl["device"], acl["name"])] = acl_id
+            count += 1
+            for entry in acl.get("entries") or []:
+                entry_payload = {k: entry[k] for k in _ACL_ENTRY_FIELDS if k in entry} | {"access_list": acl_id}
+                await self._upsert_node(
+                    ACL_ENTRY_KIND,
+                    {"access_list__ids": [acl_id], "sequence__value": entry["sequence"]},
+                    entry_payload,
+                    branch=branch,
+                )
+                count += 1
+        return ids, count
+
+    async def _device_id(self, name: str) -> str:
+        devices = await self._find(kind="DcimDevice", name__value=name)
+        if not devices:
+            raise IntentValidationError(f"Unresolved device={name!r}: no DcimDevice by that name", field="device")
+        return str(devices[0].id)
+
+    async def _upsert_node(self, kind: str, filters: dict[str, Any], payload: dict[str, Any], *, branch: str) -> str:
+        """Find one node by ``filters``; update its attributes, or create it. Returns its id."""
+        existing = await self._find(kind=kind, **filters)
+        if existing:
+            node = existing[0]
+            for attr, value in payload.items():
+                attr_obj = getattr(node, attr, None)
+                if attr_obj is not None and hasattr(attr_obj, "value"):
+                    with contextlib.suppress(AttributeError):
+                        attr_obj.value = value
+            await node.save()
+            return str(node.id)
+        node = await self._client.create(kind=kind, data=payload, branch=branch)
+        await node.save()
+        return str(node.id)
+
+    @staticmethod
     def _items_for_section(section: _Section, value: Any) -> list[dict[str, Any]]:
         if section.list_valued:
             return list(value or [])
@@ -342,8 +464,14 @@ class SeedIngester:
         item: dict[str, Any],
         branch: str,
         namespace_id: str | None = None,
+        relations: Mapping[str, str] | None = None,
     ) -> bool:
-        """Upsert one item. Returns ``True`` when a new node was created."""
+        """Upsert one item. Returns ``True`` when a new node was created.
+
+        ``relations`` are cardinality-one relationships already resolved to peer
+        ids. Unlike the item's own relationship fields they are written to an
+        existing node too, so a reseed moves an interface's ``ingress_acl``.
+        """
         payload = await self._resolve_relationships(section, item)
         if section.namespace_field and namespace_id:
             payload[section.namespace_field] = namespace_id
@@ -384,9 +512,12 @@ class SeedIngester:
                 if attr_obj is not None and hasattr(attr_obj, "value"):
                     with contextlib.suppress(AttributeError):
                         attr_obj.value = value
+            for rel_name, peer_id in (relations or {}).items():
+                setattr(node, rel_name, peer_id)
             await node.save()
             return False
 
+        payload.update(relations or {})
         node = await self._client.create(kind=section.kind, data=payload, branch=branch)
         await node.save()
         return True
