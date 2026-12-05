@@ -323,7 +323,7 @@
 
 ### Tests (written, not run here)
 
-- [ ] T067 [P] [US5] Write tests/e2e/test_site_edge_traffic.py (contracts C-10, SC-008). From a converged site edge:
+- [x] T067 [P] [US5] Write tests/e2e/test_site_edge_traffic.py (contracts C-10, SC-008). From a converged site edge:
   - `ot-host` reaches `historian` and not `wan-host`;
   - with entry 20 deleted by hand, `wan-host` is reached;
   - after `snapl reconcile site-edge-01 --yes`, it is blocked;
@@ -331,16 +331,18 @@
   - after `snapl remove site-edge-01 --apply --yes`, it is blocked.
 
   Each check is `ping -c 3 -W 1` over `docker exec`, with the result recorded under `.snapl/test-runs/`. The test restores the converged config in a finalizer.
-- [ ] T068 [P] [US2] Write tests/e2e/test_site_edge_arc.py: deploy both routers, scan clean (SC-001), delete entry 20 by hand, scan drifted naming entry 20, reconcile, scan clean (SC-002). Plus each US3 change in turn (SC-003).
-- [ ] T069 [P] [US4] In the same file, the US4 arc: insert the permit, scan reports it undesired (SC-004), reconcile succeeds with it still there, `snapl remove site-edge-01 --apply --yes` succeeds, scan clean, entries 10 and 20 and the OT binding unchanged (SC-009).
-- [ ] T070 [P] Extend tests/e2e/test_demo_arc.py with a dcfabric scan after `/acl` joined `DRIFT_PATHS`: 6 clean, 0 items (SC-005). Give `invoke test-e2e` (tasks/main.py) an optional `--select` passed to pytest as `-k`, so one arc can run on its own and still be recorded under `.snapl/test-runs/`. Test it first in tests/unit/test_tasks/test_lab_runs.py.
+
+  (Done in PR H: each outcome is a `record_property` in the run's junit.xml. The finalizer writes the seeded rule back over gNMI, so it needs no worker. Every `snapl` step runs the real command as a subprocess against the module's own worker and task queue (`snapl_cli` in tests/e2e/conftest.py), and names `--use-case site_edge`: `deploy`, `reconcile` and `remove` resolve a device within one use case. The shared names and hand changes are in tests/e2e/site_edge.py.)
+- [x] T068 [P] [US2] Write tests/e2e/test_site_edge_arc.py: deploy both routers, scan clean (SC-001), delete entry 20 by hand, scan drifted naming entry 20, reconcile, scan clean (SC-002). Plus each US3 change in turn (SC-003).
+- [x] T069 [P] [US4] In the same file, the US4 arc: insert the permit, scan reports it undesired (SC-004), reconcile succeeds with it still there, `snapl remove site-edge-01 --apply --yes` succeeds, scan clean, entries 10 and 20 and the OT binding unchanged (SC-009).
+- [x] T070 [P] Extend tests/e2e/test_demo_arc.py with a dcfabric scan after `/acl` joined `DRIFT_PATHS`: 6 clean, 0 items (SC-005). (Done in PR H as an assertion on phase 4's clean rescan, which is that scan. The e2e conftest's executor now gets the worker's protected set and its worker registers the removal workflows, which the site edge arcs need.) Give `invoke test-e2e` (tasks/main.py) an optional `--select` passed to pytest as `-k`, so one arc can run on its own and still be recorded under `.snapl/test-runs/`. Test it first in tests/unit/test_tasks/test_lab_runs.py.
 
 ### Docs
 
-- [ ] T071 Add Scenario 16, "A segmentation rule as intent", to docs/demo-scenarios.md: User Story 2's arc, the US4 removal, the traffic check, and the known limitations (research R19). The limitations are: unmanaged match criteria, a hand-added prefix on an unset match, a binding on a subinterface other than `.0`, and the carrier in intent being a lab simplification.
-- [ ] T072 Update quickstart.md to the commands as built.
-- [ ] T073 Update README's use-case and limitations sections, and AGENTS.md's "dcfabric is the only implemented use case" line, to "dcfabric and site_edge", marked "pending the live run" until T081.
-- [ ] T074 Add the PR H changelog fragment.
+- [x] T071 Add Scenario 16, "A segmentation rule as intent", to docs/demo-scenarios.md: User Story 2's arc, the US4 removal, the traffic check, and the known limitations (research R19). The limitations are: unmanaged match criteria, a hand-added prefix on an unset match, a binding on a subinterface other than `.0`, and the carrier in intent being a lab simplification.
+- [x] T072 Update quickstart.md to the commands as built.
+- [x] T073 Update README's use-case and limitations sections, and AGENTS.md's "dcfabric is the only implemented use case" line, to "dcfabric and site_edge", marked "pending the live run" until T081.
+- [x] T074 Add the PR H changelog fragment.
 
 ---
 

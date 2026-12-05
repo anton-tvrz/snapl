@@ -18,9 +18,15 @@ patched. Every failure that has actually cost time lived in the prefix it skips
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import socket
+import sys
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -169,6 +175,7 @@ async def activities(intent_store: InfrahubIntentStore, srlinux_credentials, aud
     """A fully real Activities container, mirroring the worker bootstrap."""
     from snapl_collector.gnmi.collector import GnmiCollector
     from snapl_executor.gnmi.executor import GnmiExecutor
+    from snapl_observability.structural.diff import removal_protected_names
     from snapl_orchestrator import activities as activities_module
     from snapl_orchestrator.activities import Activities, set_activities
     from snapl_orchestrator.audit.sqlite import SqliteAuditLog
@@ -183,7 +190,8 @@ async def activities(intent_store: InfrahubIntentStore, srlinux_credentials, aud
     set_activities(
         Activities(
             intent_store=intent_store,
-            executor=GnmiExecutor(**conn),
+            # The worker's protected set: without one, every removal is refused.
+            executor=GnmiExecutor(**conn, protected_interfaces=removal_protected_names()),
             collector=GnmiCollector(**conn),
             observer=_build_observer(),
             audit_log=audit_log,
@@ -201,13 +209,15 @@ def worker_factory(temporal_endpoint: str, temporal_namespace: str):
 
     from snapl_orchestrator.activities.audit import record_audit_event
     from snapl_orchestrator.activities.collector import collect_drift_state
-    from snapl_orchestrator.activities.executor import apply_config
+    from snapl_orchestrator.activities.executor import apply_config, dry_run_remove, remove_config
     from snapl_orchestrator.activities.intent import fetch_desired_state, fetch_devices_for_use_case
-    from snapl_orchestrator.activities.observability import detect_drift
+    from snapl_orchestrator.activities.observability import detect_drift, plan_removal
+    from snapl_orchestrator.activities.workflows import deploy_in_flight
     from snapl_orchestrator.worker.client import build_client
     from snapl_orchestrator.worker.sandbox import build_workflow_runner
     from snapl_orchestrator.workflows.deploy_intent import DeployIntentWorkflow
     from snapl_orchestrator.workflows.reconcile_devices import ReconcileDevicesWorkflow
+    from snapl_orchestrator.workflows.removal import PlanRemovalWorkflow, RemoveConfigWorkflow
     from snapl_orchestrator.workflows.scan_drift import ScanDriftWorkflow
 
     async def _build(task_queue: str):
@@ -215,7 +225,14 @@ def worker_factory(temporal_endpoint: str, temporal_namespace: str):
         worker = Worker(
             client,
             task_queue=task_queue,
-            workflows=[DeployIntentWorkflow, ScanDriftWorkflow, ReconcileDevicesWorkflow],
+            workflows=[
+                DeployIntentWorkflow,
+                ScanDriftWorkflow,
+                ReconcileDevicesWorkflow,
+                # snapl remove's two (spec 013), for the site edge arcs (spec 008).
+                PlanRemovalWorkflow,
+                RemoveConfigWorkflow,
+            ],
             workflow_runner=build_workflow_runner(),
             activities=[
                 fetch_desired_state,
@@ -224,6 +241,10 @@ def worker_factory(temporal_endpoint: str, temporal_namespace: str):
                 collect_drift_state,
                 detect_drift,
                 record_audit_event,
+                plan_removal,
+                dry_run_remove,
+                remove_config,
+                deploy_in_flight,
             ],
         )
         return client, worker
@@ -231,15 +252,92 @@ def worker_factory(temporal_endpoint: str, temporal_namespace: str):
     return _build
 
 
-@pytest.fixture(scope="session")
-def lab_topology_pins() -> dict[str, str]:
-    """The static mgmt addresses from containerlab/dcfabric.yml (#90/#96).
+def topology_pins(lab: str) -> dict[str, str]:
+    """The static mgmt addresses from containerlab/<lab>.yml (#90/#96).
 
     Read from the topology rather than hardcoded so this suite fails loudly if
     the lab is re-addressed without the seed following.
     """
     import yaml
 
-    path = Path(__file__).parents[2] / "containerlab" / "dcfabric.yml"
+    path = Path(__file__).parents[2] / "containerlab" / f"{lab}.yml"
     nodes = yaml.safe_load(path.read_text())["topology"]["nodes"]
     return {name: node["mgmt-ipv4"] for name, node in nodes.items()}
+
+
+@pytest.fixture(scope="session")
+def lab_topology_pins() -> dict[str, str]:
+    return topology_pins("dcfabric")
+
+
+# ---------------------------------------------------------------------------
+# The snapl CLI, as an operator runs it (spec 008 PR H)
+# ---------------------------------------------------------------------------
+
+_SNAPL = Path(sys.executable).with_name("snapl")
+_CLI_TIMEOUT_S = 300.0
+_POLLER_WAIT_S = 15.0
+
+
+@dataclass(frozen=True)
+class CliRun:
+    """One `snapl ... --json` run: its exit code, its JSON document and its stderr."""
+
+    args: tuple[str, ...]
+    code: int
+    doc: Any
+    stderr: str
+
+    def __str__(self) -> str:
+        return f"snapl {' '.join(self.args)} -> exit {self.code}\n{self.stderr}"
+
+
+@pytest.fixture
+def snapl_cli(infrahub_address, infrahub_token, temporal_endpoint, temporal_namespace, audit_db):
+    """Run the real `snapl` command against the test's own task queue.
+
+    The worker is the test's in-process one, so the command must run while
+    that worker is polling (inside its ``async with``). It waits for the
+    worker to show as a poller first: the CLI refuses to start work nothing
+    is polling for (spec 006). Every run adds ``--json``.
+    """
+    from snapl_orchestrator.worker.client import build_client
+    from snapl_presentation.probes import count_pollers
+    from snapl_presentation.settings import CliSettings
+
+    async def run(task_queue: str, *args: str) -> CliRun:
+        env = {
+            **os.environ,
+            "TEMPORAL_HOST": temporal_endpoint,
+            "TEMPORAL_NAMESPACE": temporal_namespace,
+            "TEMPORAL_TASK_QUEUE": task_queue,
+            "INFRAHUB_ADDRESS": infrahub_address,
+            "INFRAHUB_API_TOKEN": infrahub_token,
+            "SNAPL_AUDIT_DB": audit_db,
+        }
+        settings = replace(
+            CliSettings.from_env(),
+            temporal_host=temporal_endpoint,
+            temporal_namespace=temporal_namespace,
+            task_queue=task_queue,
+        )
+        client = await build_client(target=temporal_endpoint, namespace=temporal_namespace)
+        deadline = time.monotonic() + _POLLER_WAIT_S
+        while await count_pollers(client, settings) == 0:
+            if time.monotonic() > deadline:
+                pytest.fail(f"no worker polled {task_queue} within {_POLLER_WAIT_S}s: run snapl inside the worker")
+            await asyncio.sleep(0.5)
+
+        full = (*args, "--json")
+        proc = await asyncio.create_subprocess_exec(
+            str(_SNAPL),
+            *full,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=_CLI_TIMEOUT_S)
+        text = out.decode().strip()
+        return CliRun(args=full, code=proc.returncode or 0, doc=json.loads(text) if text else None, stderr=err.decode())
+
+    return run

@@ -459,6 +459,73 @@ A removal can leave config behind that the scan doesn't see: a peer group whose 
 
 ---
 
+## Scenario 16 — A segmentation rule as intent
+
+> **Pending the live run (spec 008 PR I).** Every command here exists and the e2e arcs run them (`tests/e2e/test_site_edge_arc.py`, `test_site_edge_traffic.py`), but the whole scenario has not yet run green on the lab. Until it has, don't claim it in a demo.
+
+**Story:** "A manufacturing site keeps its OT segment off the WAN, except for the one historian server the plant floor reports to. That rule is a security control, and it lives in intent like any interface. Someone removes it by hand to troubleshoot, and snapl says so and puts it back. Someone adds a permit in front of it instead, and snapl reports that too, and an operator removes it."
+
+The site edge is its own lab beside dcfabric: `site-edge-01`, a carrier router `carrier-a` behind its WAN port, and four hosts. The rule is the ACL `ot-ingress` on the OT port's ingress: entry 10 accepts OT to the historian subnet, entry 20 drops everything else.
+
+```bash
+uv run invoke demo.up --use-case site_edge      # the site_edge lab, schema + seed (additive), schedule, preflight
+snapl schedule pause --use-case site_edge --reason "demo: site edge"
+snapl deploy site-edge-01 --use-case site_edge
+snapl deploy carrier-a --use-case site_edge
+snapl scan --use-case site_edge                 # 2 clean
+docker exec clab-site-edge-ot-host ping -c 3 -W 1 10.50.10.10   # historian: delivered
+docker exec clab-site-edge-ot-host ping -c 3 -W 1 10.50.99.10   # any other WAN host: blocked
+```
+
+`deploy`, `reconcile` and `remove` find a device within one use case (`dcfabric` unless told), so each site edge command names `--use-case site_edge`.
+
+**The deny, deleted by hand:**
+
+```bash
+docker exec clab-site-edge-site-edge-01 sr_cli -ec 'delete / acl acl-filter ot-ingress type ipv4 entry 20'
+docker exec clab-site-edge-ot-host ping -c 3 -W 1 10.50.99.10   # now delivered: the rule is gone
+snapl scan --use-case site_edge                 # site-edge-01 drifted: entry 20's action, prefixes and description, each desired against None
+snapl reconcile site-edge-01 --use-case site_edge --yes
+snapl scan --use-case site_edge                 # 2 clean
+docker exec clab-site-edge-ot-host ping -c 3 -W 1 10.50.99.10   # blocked again
+```
+
+**Point at:** the scan names the missing entry's own path and what intent wants there, and the ping proves the device enforces what the scan says.
+
+**A permit, inserted ahead of the deny.** This is the bypass a careful insider would use: the deny is untouched, it just never matches.
+
+```bash
+docker exec -i clab-site-edge-site-edge-01 sr_cli <<'CLI'     # one candidate, as capture C4 did it
+enter candidate
+set / acl acl-filter ot-ingress type ipv4 entry 5 description "temporary vendor access"
+set / acl acl-filter ot-ingress type ipv4 entry 5 match ipv4 source-ip prefix 0.0.0.0/0
+set / acl acl-filter ot-ingress type ipv4 entry 5 match ipv4 destination-ip prefix 0.0.0.0/0
+set / acl acl-filter ot-ingress type ipv4 entry 5 action accept
+commit now
+CLI
+docker exec clab-site-edge-ot-host ping -c 3 -W 1 10.50.99.10   # delivered
+snapl scan --use-case site_edge                 # entry 5 reported undesired: on the device, not in intent
+snapl reconcile site-edge-01 --use-case site_edge --yes   # succeeds, and says entry 5's paths remain
+snapl remove site-edge-01 --use-case site_edge           # preview: one delete, entry 5; nothing written
+snapl remove site-edge-01 --use-case site_edge --apply   # confirm; removed 1 entry, the verifying scan finds it gone
+docker exec clab-site-edge-ot-host ping -c 3 -W 1 10.50.99.10   # blocked again
+snapl schedule resume --use-case site_edge
+```
+
+**Point at:** reconcile is a merge, so it restores the rule but can't delete the permit, and it says so rather than claiming clean. `snapl remove` deletes that one entry and nothing else: entries 10 and 20 and the binding are untouched. The factory `cpm` filter every SR Linux device carries is protected: never reported, never removed. An ACL bound by hand to a second port is handled the same way: reported undesired, and `snapl remove` deletes the whole binding.
+
+`uv run invoke test-e2e --select site_edge` runs all of this, the in-place weakenings too (the deny's action flipped to accept, the allowed prefix widened, the binding removed), and records each ping's outcome under `.snapl/test-runs/`.
+
+**Limits to say out loud:**
+
+- Only the action and the source and destination prefixes are compared. A match criterion snapl doesn't manage, added by hand (a protocol or a port on the deny), narrows the entry undetected.
+- A prefix added by hand to a match intent leaves unset is reported, but reconcile can't take it away and removal deletes whole entries only. The seed spells "any" as `0.0.0.0/0` so that every weakening of the lab's rule can be healed.
+- Bindings are compared on subinterface `.0` only, the one the templates render. A filter bound by hand to another subinterface isn't reported.
+- The carrier is in intent so one config path builds the whole lab. A real site wouldn't manage its provider's router.
+- The traffic check runs in the lab only.
+
+---
+
 ## Suggested 10-minute demo arc
 
 | # | beat | command | *min* |
@@ -518,9 +585,10 @@ node, or a port mismatch all show up there as a named failing line.
   an operator removes it with `snapl remove` (Scenario 15). No schedule
   removes it, in any mode.
 - **Removal covers whole entities only** — interfaces, their default
-  network-instance bindings, BGP neighbours and extra IPv4 addresses. A field
-  removed from intent on an entity intent still manages (a description, say)
-  stays on the device. Routing policies are detected and refused, not removed.
+  network-instance bindings, BGP neighbours, extra IPv4 addresses, and IPv4
+  ACL entries and bindings (Scenario 16). A field removed from intent on an
+  entity intent still manages (a description, say) stays on the device.
+  Routing policies are detected and refused, not removed.
 
 Together these mean "we converge to intent" is true for additions and changes,
 and for deletions only when an operator removes them. Say it before the
