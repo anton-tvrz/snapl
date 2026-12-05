@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shlex
+
 from invoke import task
 from invoke.exceptions import Exit
 
@@ -54,17 +56,22 @@ def test_unit(ctx):
     )
 
 
-@task
-def test_e2e(ctx):
-    """Run the end-to-end demo arc against a live stack (issue #100).
+@task(help={"select": "Run only the tests pytest's -k matches, e.g. site_edge or demo_arc."})
+def test_e2e(ctx, select=None):  # noqa: PT028 — an invoke task, not a pytest test
+    """Run the end-to-end arcs against a live stack (issue #100, spec 008).
 
     Opt-in and destructive: it provisions the schema, seeds the Source of
     Truth, and pushes configuration to the lab devices. Bring the stack up
     first with `invoke demo.up`, and make sure INFRAHUB_ADDRESS points at
-    snapl's own instance (see #107).
+    snapl's own instance (see #107). The site edge arcs need the site_edge
+    lab too (`invoke dev.lab-deploy --use-case site_edge`); `--select
+    demo_arc` runs dcfabric's alone, `--select site_edge` the site edge's.
     """
-    print("Running the end-to-end demo arc (seeds the SoT and writes to devices)...")
-    _recorded(ctx, "e2e", "SNAPL_E2E=1 pytest tests/e2e -m e2e -v")
+    print("Running the end-to-end arcs (seeds the SoT and writes to devices)...")
+    command = "SNAPL_E2E=1 pytest tests/e2e -m e2e -v"
+    if select:
+        command += f" -k {shlex.quote(select)}"
+    _recorded(ctx, "e2e", command)
 
 
 @task

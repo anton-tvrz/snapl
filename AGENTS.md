@@ -15,7 +15,7 @@
 
 **NAF Loop:** Intent (desired state) -> Executor (deploy) -> Collector (verify) -> Observability (detect drift) -> Orchestrator (coordinate) -> back to Executor
 
-**Use Cases:** Datacenter fabric (`dcfabric`) is the only implemented use case. Site edge (#117) is next. SD-WAN and WAN backbone are roadmap, not started. Don't add seed data, templates or schema for a use case without a spec.
+**Use Cases:** Datacenter fabric (`dcfabric`) and site edge (`site_edge`, spec 008, #117) are implemented; site edge is pending its live run (spec 008 PR I) until `specs/008-site-edge/evidence.md` records it. SD-WAN and WAN backbone are roadmap, not started. Don't add seed data, templates or schema for a use case without a spec.
 
 **Claims:** Say only what the lab demonstrates. snapl is single-vendor (SR Linux) and not production-grade. See the constitution's Vision and Principle VI before writing README or docs text.
 

@@ -13,7 +13,7 @@ Run it::
 
     uv run invoke dev.deps
     uv run invoke dev.lab-deploy
-    SNAPL_E2E=1 uv run pytest tests/e2e -m e2e
+    uv run invoke test-e2e --select demo_arc
 
 The phases share state through the module-scoped `arc` fixture and run in file
 order, so a failure in an early phase makes the later ones fail too — which is
@@ -257,6 +257,12 @@ async def test_phase4_reconcile_returns_the_fabric_to_clean(arc: Arc, activities
         f"{[(r.device_name, [i.path for i in r.items]) for r in rescan.reports.values() if r.items]}"
     )
     assert rescan.clean == EXPECTED_DEVICE_COUNT
+
+    # Spec 008 SC-005: the scan now collects /acl too. dcfabric has no ACL in
+    # intent, and the factory cpm filter every device carries is protected, so
+    # a converged fabric still reads 6 clean with 0 items, and none under /acl.
+    all_items = [(r.device_name, i.path) for r in rescan.reports.values() for i in r.items]
+    assert all_items == [], f"items on a converged fabric: {all_items}"
 
 
 # ---------------------------------------------------------------------------
