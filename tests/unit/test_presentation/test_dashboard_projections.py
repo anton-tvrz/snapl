@@ -1754,6 +1754,62 @@ class TestRemoveCommand:
         assert "snapl remove" in UNDESIRED_NOTE
 
 
+class TestAclRemovalDetail:
+    """Spec 008 T063: an ACL removal projects like any other, through the same fields."""
+
+    _ENTRY = "/acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=5]"
+    _BINDING = "/acl/interface[interface-id=ethernet-1/2.0]"
+
+    def _run(self, reason, payload):
+        workflow_id = "remove-config-site-edge-01"
+        events = [
+            _wf(
+                workflow_id,
+                "RemoveConfig",
+                AuditEventType.WORKFLOW_STARTED,
+                T0,
+                target="site-edge-01",
+                payload={"confirmed_paths": [self._ENTRY, self._BINDING]},
+                actor="anton",
+            ),
+            _wf(
+                workflow_id,
+                "RemoveConfig",
+                AuditEventType.WORKFLOW_TERMINATED,
+                T0 + timedelta(seconds=5),
+                target="site-edge-01",
+                outcome="success" if reason is WorkflowReason.SUCCEEDED else "failure",
+                reason=reason,
+                payload=payload,
+            ),
+        ]
+        (run,) = _runs(events, filters=RunFilters(workflow_types=frozenset({"RemoveConfig"})))
+        return run.removal
+
+    def test_a_verified_acl_removal(self):
+        both = [self._ENTRY, self._BINDING]
+        payload = {
+            "deleted_paths": both,
+            "device_response": "{'timestamp': 1}",
+            "gone": both,
+            "remaining": [],
+            "new_forward": [],
+            "still_refused": [],
+            "detail": None,
+        }
+        removal = self._run(WorkflowReason.SUCCEEDED, payload)
+        assert removal.confirmed_paths == both
+        assert removal.deleted_paths == both
+        assert removal.gone == both
+        assert removal.reason == "succeeded"
+
+    def test_a_changed_plan_deleted_nothing(self):
+        """The page's NOTHING_WRITTEN line keys on the reason alone, so ACLs need no new line."""
+        payload = {"plan_paths": [self._ENTRY], "device_response": None, "detail": "site-edge-01 changed"}
+        removal = self._run(WorkflowReason.PLAN_CHANGED, payload)
+        assert (removal.reason, removal.deleted_paths, removal.plan_paths) == ("plan_changed", [], [self._ENTRY])
+
+
 class TestRemovalDetail:
     def _view(self, events):
         (run,) = _runs(events, filters=RunFilters(workflow_types=frozenset({"RemoveConfig"})))

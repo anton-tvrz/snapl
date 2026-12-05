@@ -135,6 +135,21 @@ ENTITY_FIELD_MAP: dict[str, dict[str, Any]] = {
     # enforced by tests/unit/test_orchestrator/test_render_diff_contract.py.
 }
 
+# The kinds whose protected names a removal must never touch: an interface
+# (and its bindings, which carry its name), and an ACL filter (and its
+# entries). One flat set, because the executor's guard checks whichever name a
+# delete path captures against all of them (spec 008 T065).
+_REMOVAL_PROTECTED_KINDS = ("interface", "acl_entry", "acl_binding")
+
+
+def removal_protected_names() -> tuple[str, ...]:
+    """Every name ``snapl remove`` refuses to delete, read from the field map now.
+
+    The planner refuses with it and the worker hands it to the executor's
+    guard, so the two can never disagree (spec 013 FR-004, research R5).
+    """
+    return tuple(name for kind in _REMOVAL_PROTECTED_KINDS for name in ENTITY_FIELD_MAP[kind]["protected"])
+
 
 # ---------------------------------------------------------------------------
 # Core diff function

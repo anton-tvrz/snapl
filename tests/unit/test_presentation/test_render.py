@@ -683,6 +683,74 @@ class TestHumanRemovalResult:
         assert console.export_text() == ""
 
 
+# ACL deletes (spec 008 T063): rendered like any other kind, nothing special-cased.
+_ACL_ENTRY = "/acl/acl-filter[name=ot-ingress][type=ipv4]/entry[sequence-id=5]"
+_ACL_BINDING = "/acl/interface[interface-id=ethernet-1/2.0]"
+_CPM_ENTRY = "/acl/acl-filter[name=cpm][type=ipv4]/entry[sequence-id=10]"
+
+
+def _acl_plan():
+    from snapl_observability.models import PlannedDelete, RefusedEntity, RemovalPlan
+
+    return RemovalPlan(
+        device_id=uuid4(),
+        device_name="site-edge-01",
+        scanned_at=datetime(2026, 11, 30, 14, 5, 12, tzinfo=UTC),
+        deletes=[
+            PlannedDelete(
+                path=_ACL_ENTRY,
+                entity_kind="acl_entry",
+                answers=[f"{_ACL_ENTRY}/action", f"{_ACL_ENTRY}/source_prefix", f"{_ACL_ENTRY}/destination_prefix"],
+            ),
+            PlannedDelete(path=_ACL_BINDING, entity_kind="acl_binding", answers=[f"{_ACL_BINDING}/acl_name"]),
+        ],
+        refused=[
+            RefusedEntity(
+                entity_path=_CPM_ENTRY, entity_kind="acl_entry", paths=[f"{_CPM_ENTRY}/action"], reason="protected"
+            )
+        ],
+        forward_drift=[],
+    )
+
+
+class TestAclRemoval:
+    def _plan_text(self) -> str:
+        console = Console(record=True, width=80, force_terminal=False, no_color=True)
+        HumanRenderer(console).removal_plan(_acl_plan())
+        return console.export_text()
+
+    def test_the_plan_lists_each_acl_delete_and_what_it_answers(self) -> None:
+        text = self._plan_text()
+        assert "site-edge-01: 2 deletes planned from a scan at 14:05:12Z" in text
+        assert f"delete {_ACL_ENTRY}" in text
+        assert f"delete {_ACL_BINDING}" in text
+        assert "answers …/action, …/source_prefix, …/destination_prefix" in text
+        assert "answers …/acl_name" in text
+        assert f"refused {_CPM_ENTRY} — protected" in text
+        assert "Nothing was written. To remove: snapl remove site-edge-01 --apply" in text
+
+    def test_no_neighbour_warning_for_acl_deletes(self) -> None:
+        assert "tears its session down" not in self._plan_text()
+
+    def test_the_result_lists_each_acl_delete(self) -> None:
+        deleted = sorted([_ACL_ENTRY, _ACL_BINDING])
+        verification = {"gone": deleted, "remaining": [], "new_forward": [], "still_refused": [f"{_CPM_ENTRY}/action"]}
+        result = _removal_result(
+            WorkflowReason.SUCCEEDED,
+            deleted=deleted,
+            verification=verification,
+            plan=_acl_plan(),
+            device_name="site-edge-01",
+        )
+        console = Console(record=True, width=80, force_terminal=False, no_color=True)
+        HumanRenderer(console).removal(result.plan, result)
+        text = console.export_text()
+        assert "removed 2 entries from site-edge-01; the verifying scan finds none of them" in text
+        for path in deleted:
+            assert f"deleted {path}" in text
+        assert f"still there, refused: {_CPM_ENTRY}/action" in text
+
+
 class TestHumanRemovalPlanBeforeApply:
     def test_does_not_suggest_apply_while_applying(self) -> None:
         console = Console(record=True, width=80, force_terminal=False, no_color=True)

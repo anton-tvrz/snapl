@@ -23,6 +23,13 @@ EXTRA_ADDRESS = "/interface[name=ethernet-1/49]/subinterface[index=0]/ipv4/addre
 POLICY = "/routing-policy/policy[name=c-probe]"
 UPLINK_NEIGHBOR = "/network-instance[name=default]/protocols/bgp/neighbor[peer-address=10.0.1.6]"
 
+# Spec 008: the rule's filter, an entry inserted at sequence 5 (C4) and
+# ot-ingress bound on the office port as well (C6), as the diff reports them.
+OT_FILTER = "/acl/acl-filter[name=ot-ingress][type=ipv4]"
+ACL_ENTRY = f"{OT_FILTER}/entry[sequence-id=5]"
+ACL_BINDING = "/acl/interface[interface-id=ethernet-1/2.0]"
+OT_BINDING = "/acl/interface[interface-id=ethernet-1/3.0]"
+
 
 def undesired(path: str, actual: Any, kind: str) -> Any:
     from snapl_observability.models import DriftItem
@@ -180,5 +187,30 @@ def reports() -> dict[str, Any]:
             ),
             undesired("/network-instance[name=default]/interface[name=mgmt0.0]/name", "mgmt0.0", "routed_interface"),
             undesired(f"{protected_binding}/name", "system0.0", "routed_interface"),
+        ),
+        # Spec 008 (T061).
+        "acl_entry": report(
+            undesired(f"{ACL_ENTRY}/action", "accept", "acl_entry"),
+            undesired(f"{ACL_ENTRY}/source_prefix", "0.0.0.0/0", "acl_entry"),
+            undesired(f"{ACL_ENTRY}/destination_prefix", "0.0.0.0/0", "acl_entry"),
+        ),
+        "acl_binding": report(undesired(f"{ACL_BINDING}/acl_name", "ot-ingress", "acl_binding")),
+        "acl_forward": report(
+            forward(f"{OT_FILTER}/entry[sequence-id=20]/action", "drop", "accept", "acl_entry"),
+            forward(f"{OT_FILTER}/entry[sequence-id=10]/source_prefix", "10.40.20.0/24", None, "acl_entry"),
+            forward(f"{OT_BINDING}/acl_name", "ot-ingress", None, "acl_binding"),
+        ),
+        "acl_unknown_shape": report(
+            # An IPv6 filter: snapl manages IPv4 only.
+            undesired("/acl/acl-filter[name=ot-ingress][type=ipv6]/entry[sequence-id=5]/action", "accept", "acl_entry"),
+            # A field the kind does not compare.
+            undesired(f"{ACL_ENTRY}/log", True, "acl_entry"),
+            # A binding on a subinterface other than 0, which the templates never render.
+            undesired("/acl/interface[interface-id=ethernet-1/2.1]/acl_name", "ot-ingress", "acl_binding"),
+        ),
+        # Adversarial: the factory filter (C1) and a binding on a protected port.
+        "protected_acls": report(
+            undesired("/acl/acl-filter[name=cpm][type=ipv4]/entry[sequence-id=10]/action", "accept", "acl_entry"),
+            undesired("/acl/interface[interface-id=mgmt0.0]/acl_name", "ot-ingress", "acl_binding"),
         ),
     }

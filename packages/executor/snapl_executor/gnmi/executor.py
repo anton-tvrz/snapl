@@ -38,9 +38,10 @@ def _render(desired: DesiredState) -> tuple[dict[str, Any] | None, str | None]:
 
 # The only paths a removal may delete (spec 013 FR-005, research R2): one
 # whole entity of a removable kind, or one address under an interface. Each
-# pattern captures the interface the path belongs to, if any, for the
-# protected check. A key may hold '/' (ethernet-1/7, 192.0.2.1/31) but never a
-# bracket, so no key can swallow a deeper path.
+# pattern captures the name the protected check reads: the interface the path
+# belongs to, if any, or the ACL filter an entry sits in. A key may hold '/'
+# (ethernet-1/7, 192.0.2.1/31) but never a bracket, so no key can swallow a
+# deeper path.
 _KEY = r"[^\[\]]+"
 _DELETE_SHAPES: tuple[re.Pattern[str], ...] = (
     re.compile(rf"/interface\[name=({_KEY})\]"),
@@ -48,6 +49,12 @@ _DELETE_SHAPES: tuple[re.Pattern[str], ...] = (
     # A neighbour belongs to no interface: its empty group never matches a protected name.
     re.compile(rf"/network-instance\[name=default\]/protocols/bgp/neighbor\[peer-address={_KEY}\]()"),
     re.compile(rf"/network-instance\[name=default\]/interface\[name=({_KEY})\.[0-9]+\]"),
+    # Spec 008 (C4, C11): one entry of an IPv4 filter, never the filter or /acl.
+    re.compile(rf"/acl/acl-filter\[name=({_KEY})\]\[type=ipv4\]/entry\[sequence-id=[0-9]+\]"),
+    # Spec 008 (C6, C11): a whole binding on subinterface 0, the only one the
+    # templates render. Deleting just its filter reference would leave an
+    # interface-ref behind.
+    re.compile(rf"/acl/interface\[interface-id=({_KEY})\.0\]"),
 )
 
 REFUSED_NO_PROTECTED_SET = "no protected set configured"
@@ -135,8 +142,9 @@ class GnmiExecutor(Executor):
         self._password = password
         self._insecure = insecure
         self._timeout = timeout
-        # The drift field map's protected interfaces, which the worker bootstrap
-        # passes in (spec 013 research R5). Without them, removal refuses every path.
+        # The drift field map's protected names, which the worker bootstrap
+        # passes in (spec 013 research R5): interfaces and, since spec 008, ACL
+        # filters. Without them, removal refuses every path.
         self._protected = tuple(protected_interfaces) if protected_interfaces is not None else None
         # SR Linux rejects concurrent exclusive config sessions, so gNMI
         # sets are serialized per dial host.

@@ -293,25 +293,25 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T061 [P] [US4] Extend tests/unit/test_observability/test_removal_plan.py:
+- [x] T061 [P] [US4] Extend tests/unit/test_observability/test_removal_plan.py (done in PR G: the hand-built reports are in test_removal_plan.py and removal_reports.py, so test_removal_paths.py holds the guard to them too; the normalized C4 and C6 plans are in tests/unit/test_orchestrator/adapters/test_srlinux.py, beside the normalizer and the fixtures, as observability's tests import no orchestrator code):
   - normalized C4 against site_edge intent plans exactly one delete, the entry-5 path, with its field items as `answers`;
   - normalized C6 `binding-moved` plans one delete, the `ethernet-1/2.0` binding;
   - entries 10 and 20 and the OT binding are never planned, whatever the state;
   - an undesired entry or binding with a C1 protected name is refused as `protected`;
   - a forward ACL item never plans a delete.
-- [ ] T062 [P] [US4] Extend tests/unit/test_executor/test_gnmi_remove.py:
+- [x] T062 [P] [US4] Extend tests/unit/test_executor/test_gnmi_remove.py:
   - `check_delete_paths` admits the C4 entry path and the C6 binding path;
   - it refuses `/acl`, `/acl/acl-filter[name=ot-ingress][type=ipv4]`, an entry path with a deeper suffix, and a binding path with a deeper suffix, all as `REFUSED_SHAPE`;
   - it refuses a protected filter or binding as `REFUSED_PROTECTED`.
 
   The capture group of each new shape is what the protected check reads: the filter name for an entry, the interface id for a binding.
-- [ ] T063 [P] [US4] Extend tests/unit/test_presentation/test_render.py: a removal plan and result with ACL deletes render like any other kind, and the `NOTHING_WRITTEN` and removal lines on the dashboard need no change (assert through tests/unit/test_presentation/test_dashboard_projections.py with one ACL delete).
+- [x] T063 [P] [US4] Extend tests/unit/test_presentation/test_render.py: a removal plan and result with ACL deletes render like any other kind, and the `NOTHING_WRITTEN` and removal lines on the dashboard need no change (assert through tests/unit/test_presentation/test_dashboard_projections.py with one ACL delete).
 
 ### Implementation
 
-- [ ] T064 [US4] Add `acl_entry` and `acl_binding` to `_REMOVABLE_KINDS` in packages/observability/snapl_observability/structural/removal.py.
-- [ ] T065 [US4] Add the two shapes to `_DELETE_SHAPES` in packages/executor/snapl_executor/gnmi/executor.py. The worker builds the executor with `protected_interfaces=ENTITY_FIELD_MAP["interface"]["protected"]` (packages/orchestrator/snapl_orchestrator/worker/run.py): pass the union of the `interface`, `acl_entry` and `acl_binding` protected names, and extend tests/unit/test_orchestrator/test_worker_run.py to pin it. Whether to rename the parameter is left to the PR, and noted in its body.
-- [ ] T066 [US4] Add the PR G changelog fragment.
+- [x] T064 [US4] Add `acl_entry` and `acl_binding` to `_REMOVABLE_KINDS` in packages/observability/snapl_observability/structural/removal.py.
+- [x] T065 [US4] Add the two shapes to `_DELETE_SHAPES` in packages/executor/snapl_executor/gnmi/executor.py. The worker builds the executor with `protected_interfaces=ENTITY_FIELD_MAP["interface"]["protected"]` (packages/orchestrator/snapl_orchestrator/worker/run.py): pass the union of the `interface`, `acl_entry` and `acl_binding` protected names, and extend tests/unit/test_orchestrator/test_worker_run.py to pin it. Whether to rename the parameter is left to the PR, and noted in its body. (Done in PR G: the union is `removal_protected_names()` in diff.py, read by the planner too. The parameter keeps its spec 013 name. C11, the device's answer to both deletes, was captured on the lab: `captures.md`.)
+- [x] T066 [US4] Add the PR G changelog fragment.
 
 **Checkpoint**: an inserted permit is previewed and removable offline. Reconcile still never deletes (`test_removal_never_scheduled.py` is unchanged and green).
 

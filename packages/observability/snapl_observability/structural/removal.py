@@ -15,11 +15,16 @@ kind                  undesired item                                   delete
 ``bgp_session``       ``…/bgp/neighbor[peer-address=A]/<field>``       the neighbour entry
 ``routed_interface``  ``/network-instance[name=default]/``             the binding entry
                       ``interface[name=X.N]/name``
+``acl_entry``         ``/acl/acl-filter[name=F][type=ipv4]/``          the entry
+                      ``entry[sequence-id=N]/<field>``
+``acl_binding``       ``/acl/interface[interface-id=X.0]/acl_name``    the whole binding entry
 ====================  ===============================================  ==========================
 
-Anything else is refused as ``not_removable`` rather than guessed at, and an
-interface in the field map's protected set (or a binding of one) is refused as
-``protected``. Forward drift is never planned (FR-003).
+Anything else is refused as ``not_removable`` rather than guessed at. A name in
+the field map's protected sets is refused as ``protected``: an interface (or a
+binding of one, in a network instance or an ACL), or an ACL filter (any entry
+of it). Forward drift is never planned (FR-003). The ACL rows are spec 008's
+(contracts C-8, captures C4, C6 and C11).
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ from snapl_observability.models import (
     RemovalPlan,
     RemovalRefusal,
 )
-from snapl_observability.structural.diff import ENTITY_FIELD_MAP, _key_pattern
+from snapl_observability.structural.diff import ENTITY_FIELD_MAP, _key_pattern, removal_protected_names
 
 if TYPE_CHECKING:
     from snapl_observability.models import DriftItem, DriftReport
@@ -52,7 +57,11 @@ _PLAIN_KEY = re.compile(r"^[^\[\]]+$")
 # A routed_interface key is a subinterface, ``X.N``.
 _BINDING_KEY = re.compile(r"^(.+)\.\d+$")
 
-_REMOVABLE_KINDS = ("interface", "bgp_session", "routed_interface")
+_REMOVABLE_KINDS = ("interface", "bgp_session", "routed_interface", "acl_entry", "acl_binding")
+
+# Kinds whose delete belongs to a named owner the protected check reads: the
+# interface, or the filter an entry sits in. Their key's first field is it.
+_OWNED_BY_FIRST_KEY = ("interface", "acl_entry", "acl_binding")
 
 
 def plan_removal(report: DriftReport) -> RemovalPlan:
@@ -67,7 +76,7 @@ def plan_removal(report: DriftReport) -> RemovalPlan:
     if report.status == DriftStatus.ERROR:
         raise ValueError(f"cannot plan a removal for {report.device_name}: its scan ended in error ({report.error})")
 
-    protected = tuple(ENTITY_FIELD_MAP["interface"]["protected"])
+    protected = removal_protected_names()
     deletes: dict[str, tuple[str, list[str]]] = {}
     refused: dict[str, tuple[str, RemovalRefusal, list[str]]] = {}
 
@@ -78,10 +87,10 @@ def plan_removal(report: DriftReport) -> RemovalPlan:
         if target is None:
             refused.setdefault(item.path, (item.entity_kind, RemovalRefusal.NOT_REMOVABLE, []))[2].append(item.path)
             continue
-        path, interface = target
+        path, owner = target
         if item.entity_kind not in _REMOVABLE_KINDS:
             refused.setdefault(path, (item.entity_kind, RemovalRefusal.NOT_REMOVABLE, []))[2].append(item.path)
-        elif interface is not None and interface in protected:
+        elif owner is not None and owner in protected:
             refused.setdefault(path, (item.entity_kind, RemovalRefusal.PROTECTED, []))[2].append(item.path)
         else:
             deletes.setdefault(path, (item.entity_kind, []))[1].append(item.path)
@@ -105,11 +114,11 @@ def plan_removal(report: DriftReport) -> RemovalPlan:
 
 
 def _delete_target(item: DriftItem) -> tuple[str, str | None] | None:
-    """The path a delete of ``item``'s entity would name, and the interface it belongs to.
+    """The path a delete of ``item``'s entity would name, and the name that owns it.
 
-    ``None`` when the item's path fits no known shape for its kind. The
-    interface is ``None`` for kinds that don't belong to one (a neighbour, a
-    policy).
+    ``None`` when the item's path fits no known shape for its kind. The owner
+    is the interface, or an entry's filter; ``None`` for kinds that belong to
+    neither (a neighbour, a policy).
     """
     spec: dict[str, Any] | None = ENTITY_FIELD_MAP.get(item.entity_kind)
     if spec is None:
@@ -122,12 +131,13 @@ def _delete_target(item: DriftItem) -> tuple[str, str | None] | None:
 
     entity, _, field = item.path.rpartition("/")
     match = _key_pattern(spec["path_template"]).match(entity)
-    if field not in spec["fields"] or match is None or not _PLAIN_KEY.match(key := match.group(1)):
+    if field not in spec["fields"] or match is None or not all(_PLAIN_KEY.match(k) for k in match.groups()):
         return None
+    key = match.group(1)
     if item.entity_kind == "routed_interface":
         binding = _BINDING_KEY.match(key)
         return (entity, binding.group(1)) if binding else None
-    return entity, key if item.entity_kind == "interface" else None
+    return entity, key if item.entity_kind in _OWNED_BY_FIRST_KEY else None
 
 
 def _extra_address(path: str, spec: dict[str, Any]) -> tuple[str, str] | None:

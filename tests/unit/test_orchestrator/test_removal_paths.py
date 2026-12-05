@@ -12,13 +12,14 @@ from __future__ import annotations
 import pytest
 
 from snapl_executor.gnmi.executor import check_delete_paths
-from snapl_observability.structural.diff import ENTITY_FIELD_MAP
+from snapl_observability.structural.diff import removal_protected_names
 from snapl_observability.structural.removal import plan_removal
 from tests.unit.test_observability.removal_reports import reports
 
 pytestmark = pytest.mark.unit
 
-_PROTECTED = ENTITY_FIELD_MAP["interface"]["protected"]
+# What the worker hands the executor (spec 008 T065).
+_PROTECTED = removal_protected_names()
 _REPORTS = reports()
 
 
@@ -43,11 +44,13 @@ def test_protected_refusals_are_protected_to_the_guard(name):
 
 
 def test_the_adversarial_reports_reach_every_protected_name():
-    plan = plan_removal(_REPORTS["protected_interfaces"])
-    assert plan.is_empty
-    named = " ".join(r.entity_path for r in plan.refused)
+    named = ""
+    for name in ("protected_interfaces", "protected_acls"):
+        plan = plan_removal(_REPORTS[name])
+        assert plan.is_empty
+        named += " ".join(r.entity_path for r in plan.refused) + " "
     for name in _PROTECTED:
-        assert f"name={name}]" in named or f"name={name}." in named, name
+        assert f"name={name}]" in named or f"name={name}." in named or f"={name}." in named, name
 
 
 @pytest.mark.parametrize("name", _PROTECTED)
@@ -56,5 +59,7 @@ def test_every_protected_name_is_refused_by_the_guard(name):
         f"/interface[name={name}]",
         f"/interface[name={name}]/subinterface[index=0]/ipv4/address[ip-prefix=192.0.2.1/31]",
         f"/network-instance[name=default]/interface[name={name}.0]",
+        f"/acl/acl-filter[name={name}][type=ipv4]/entry[sequence-id=10]",
+        f"/acl/interface[interface-id={name}.0]",
     ]
     assert check_delete_paths(paths, _PROTECTED) == dict.fromkeys(paths, "protected")
