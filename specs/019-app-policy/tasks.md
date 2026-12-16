@@ -123,7 +123,7 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T032 [P] [US1] [US5] Write tests/unit/test_infrahub_repo/test_compile.py against `compile_rules(snapshot)`:
+- [x] T032 [P] [US1] [US5] Write tests/unit/test_infrahub_repo/test_compile.py against `compile_rules(snapshot)`:
   - the seed snapshot (data-model §6) yields exactly the four rules of the "Compiled" table, with `destination_group`, `source_group` and sorted `consumer_groups` as named there;
   - US5: a same-zone consumption yields only a `host` rule; a corp→dc consumption yields `host` and one `firewall` rule on fw-01; a service consumed from both zones has a firewall rule holding only the corp consumer (FR-011);
   - US5 AS3: changing the `corp→dc` row to `[host]` removes exactly the fw-01 rule and nothing else;
@@ -131,17 +131,17 @@
   - self-consumption yields a host rule only;
   - US3: removing `backoffice-client → orders-web` leaves the `orders-web` host rule with no consumers and no fw-01 rule;
   - names use the application identifier, never the human-friendly name: renaming `Orders` changes no output (FR-010).
-- [ ] T033 [P] [US6] Write tests/unit/test_infrahub_repo/test_guard.py against `violations(snapshot)`:
+- [x] T033 [P] [US6] Write tests/unit/test_infrahub_repo/test_guard.py against `violations(snapshot)`:
   - `backoffice-client → orders-db` yields one message naming `orders-db`, `private` and `APP0001 (Orders)`; `orders-api → orders-db` yields none (US6 AS1, AS3);
   - a host whose address is in no zone, a component split across zones, a consumption of a missing service, overlapping zones, `port_min > port_max`: one message each, naming the object;
   - the seed snapshot yields none.
-- [ ] T034 [P] Configure pytest so `infrahub/` is importable in tests (`pythonpath` in the root pytest config), and add tests/unit/test_infrahub_repo/__init__.py. Coverage includes `infrahub/app_policy/`.
+- [x] T034 [P] Configure pytest so `infrahub/` is importable in tests (`pythonpath` in the root pytest config), and add tests/unit/test_infrahub_repo/__init__.py. Coverage includes `infrahub/app_policy/`.
 
 ### Implementation
 
-- [ ] T035 [US1] [US5] Write infrahub/app_policy/compile.py: `PolicySnapshot` and `RuleSpec` as frozen dataclasses or pydantic models, and `compile_rules` per data-model §2 rules 1 to 6. No Infrahub imports.
-- [ ] T036 [US6] Write `violations` in infrahub/app_policy/guard.py. No Infrahub imports in the function; the check class comes in PR F.
-- [ ] T037 Add the PR D changelog fragment.
+- [x] T035 [US1] [US5] Write infrahub/app_policy/compile.py: `PolicySnapshot` and `RuleSpec` as frozen dataclasses or pydantic models, and `compile_rules` per data-model §2 rules 1 to 6. No Infrahub imports.
+- [x] T036 [US6] Write `violations` in infrahub/app_policy/guard.py. No Infrahub imports in the function; the check class comes in PR F.
+- [x] T037 Add the PR D changelog fragment.
 
 **Checkpoint**: the policy logic is proven on plain data; nothing else exists yet.
 
