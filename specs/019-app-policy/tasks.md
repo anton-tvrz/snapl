@@ -18,7 +18,7 @@
 - **PR H**: Phase 8 (T090 to T097), e2e tests written and docs. Offline.
 - **PR I**: Phase 9 (T098 to T108), the live run: every story on the lab, evidence, status. **Needs the lab**, all of it.
 
-**Issues**: open an umbrella issue `feat: spec 019 app_policy, application intent on policy boundaries` per `dev/guides/tracking-work.md` (T001). Each slice opens its own issue titled `feat(<block>): spec 019 PR <X>, <goal>`, part of the umbrella. Every PR `Refs #<umbrella>` and `Closes #<its own issue>`; never write the closing keyword in prose. The umbrella stays open until PR I.
+**Issues**: the umbrella is #429, `feat: spec 019 app_policy, application intent on policy boundaries` (T001). Each slice opens its own issue titled `feat(<block>): spec 019 PR <X>, <goal>`, part of the umbrella. Every PR `Refs #429` and `Closes #<its own issue>`; never write the closing keyword in prose. The umbrella stays open until PR I.
 
 | PR | Changelog |
 | --- | --- |
@@ -44,7 +44,7 @@
 
 **Purpose**: the constitution allows a second target class before any code exists (FR-033, research R14).
 
-- [x] T001 Point `.specify/feature.json` at `specs/019-app-policy` (done with the spec commit `567f65e`). Open the umbrella issue and add it to the project board per `dev/guides/tracking-work.md`.
+- [x] T001 Point `.specify/feature.json` at `specs/019-app-policy` (done with the spec commit `567f65e`). Umbrella issue #429 opened and on the project board.
 - [ ] T002 Write dev/adr/0006-policy-boundaries-target-class.md from dev/adr/template.md: context (spec 019, the audience's host and firewall policy, laptop-only arm64 lab), decision (research R14's four points), consequences (Principle VI redefined; VIII.5 removal path on boundaries is the previewed reconcile; the spec 013 FR-012 exception for snapl-provenance group members; Infrahub generators and checks, asyncssh, nftables, FRR lab-only in the stack), alternatives (SR Linux ACLs only; docker exec; snapl-side compiler).
 - [ ] T003 Amend .specify/memory/constitution.md to 3.0.0 (major: Principle VI redefined):
   - Principle VI: "one implementation per target class": network devices are SR Linux over gNMI, policy boundaries are Linux nftables over SSH; named seams gain the nft renderer and template, the nft adapter and the platform registration in the worker bootstrap; workflows and models still never name a vendor or platform;
@@ -288,7 +288,7 @@ Each task's raw output goes under `.snapl/lab/<date>/spec019/`. Write each resul
 - [ ] T104 **Needs the lab** N8 + N10: dcfabric and site_edge scans clean (SC-010); recreate web-01 without a re-scan and confirm scan and deploy report it errored for its host key (FR-038), then re-scan keys.
 - [ ] T105 **Needs the lab** Dashboard and status: `snapl status --use-case app_policy` and `snapl dashboard --use-case app_policy` show drift named by service and consumer with no new view (FR-035); dc-leaf health present, boundaries absent from health (FR-034).
 - [ ] T106 **Needs the lab** Mark spec.md "Shipped <date>" with "Met" pointers on SC-001 to SC-011. Drop "pending the live run". Add the CLAUDE.md "Recent Changes" entry by hand (not the agent-context script; plan, Agent Context Update) and the AGENTS.md use-case line.
-- [ ] T107 **Needs the lab** Tick every task; close the umbrella issue with PR I (`Closes #<umbrella>`).
+- [ ] T107 **Needs the lab** Tick every task; close the umbrella issue #429 with PR I (`Closes #429` in PR I's body).
 - [ ] T108 Save a memory note for anything the live run taught that the repo does not record (e.g. nft or Infrahub generator gotchas), linked to `snapl-spec-019-app-policy-decisions`.
 
 ---
