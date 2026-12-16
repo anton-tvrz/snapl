@@ -50,6 +50,7 @@ def test_unit(ctx):
         "--cov=packages/observability/snapl_observability "
         "--cov=packages/orchestrator/snapl_orchestrator "
         "--cov=packages/presentation/snapl_presentation "
+        "--cov=infrahub "
         "--cov-report=term-missing",
     )
 
