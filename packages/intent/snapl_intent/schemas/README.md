@@ -13,7 +13,9 @@ there is no in-code registry.
   Files: ``routing.yml``, ``routing_bgp.yml``, ``vrf.yml``.
 - ``*.yml`` in this directory — Batch 3: project-specific extensions.
   Files: ``network_device.yml``, ``network_interface.yml``,
-  ``business_intent.yml``.
+  ``network_acl.yml`` (spec 008), ``business_intent.yml``.
+  ``business_intent.yml`` holds placeholder types from spec 001 that nothing
+  reads; spec 019 replaces it with ``cmdb.yml`` and ``app_policy.yml``.
 
 Dependencies flow downward: Batch 2 references Batch 1 types, Batch 3 extends
 Batch 1 and Batch 2 types. Loading out of order causes Infrahub to reject the

@@ -90,20 +90,26 @@ Each package's `abc.py` is the source of truth for its contract. This document d
 
 For asynchronous events (drift detected, config changed), Temporal signals and activities serve as the event mechanism.
 
-### VI. Single Vendor, Named Seams
+### VI. One Implementation per Target Class, Named Seams
 
-snapl is single-vendor (Nokia SR Linux via Containerlab) and built to take a second. gNMI is the device interface.
+snapl configures targets of two classes, each with exactly one implementation (ADR-0006):
+
+- **Network devices**: Nokia SR Linux via Containerlab. gNMI is the interface.
+- **Policy boundaries** (host and firewall policy, spec 019): Linux nftables via Containerlab. SSH is the interface.
+
+A second target class is not a second vendor: snapl is single-vendor for network devices and built to take a second. A target class is claimed only once it runs the full loop in the lab.
 
 Vendor-specific code lives only in named seams:
 
-- concrete block implementations (`GnmiExecutor`, `GnmiCollector`)
-- Jinja templates
+- concrete block implementations (`GnmiExecutor`, `GnmiCollector`, and their nftables counterparts)
+- templates (Jinja)
 - the drift field map
-- the collect-to-diff adapter
+- the collect-to-diff adapters
+- the platform registration in the worker bootstrap, the one place that maps a device's platform to its implementation
 
-Workflows and models never name a vendor.
+Workflows and models never name a vendor or a platform.
 
-snapl claims to be multi-vendor only once a second vendor runs the full loop in the lab. Until then, no abstraction is built for a vendor that does not exist (Principle VII). How multi-vendor support will be structured is an open question, recorded in ADR-0004.
+snapl claims to be multi-vendor only once a second vendor of the same target class runs the full loop in the lab. Until then, no abstraction is built for a vendor that does not exist (Principle VII). How multi-vendor support will be structured is an open question, recorded in ADR-0004.
 
 ### VII. Simplicity
 
@@ -117,7 +123,7 @@ Start simple, add complexity only when needed. Three similar lines of code are b
 2. **Drift response is part of drift detection** — Every drift-detection path has a defined response: `report` (default), `remediate` (operator-triggered or explicitly automated), or `suppress` (e.g. maintenance windows). Detecting drift without a defined response is an incomplete feature. Auto-remediation is never the silent default.
 3. **Intent extends beyond configuration** — Intent may declare operational expectations (BGP sessions established, interfaces oper-up, thresholds), not only config. Verification compares reality against intent; liveness alone never passes verification ("operationally up" ≠ "correct").
 4. **Executor idempotency** — `Executor.apply()` is idempotent: applying the same intent twice yields the same device state with no additional change. Workflows may safely retry applies. Destructive or uncertain changes go through `dry_run()` first.
-5. **Undesired config** — Configuration present on a device and absent from intent is drift, and it is reported. Removing it is a destructive change: never automatic, always preceded by `dry_run()`, and never applied to the protected set (management and system interfaces). (See spec 007.)
+5. **Undesired config** — Configuration present on a device and absent from intent is drift, and it is reported. Removing it is a destructive change: never automatic, always preceded by `dry_run()`, and never applied to the protected set (management and system interfaces, and a policy boundary's management allowance). (See spec 007.) On a network device the removal path is `snapl remove` (spec 013). On a policy boundary, where snapl owns one rule set and replaces it whole, it is a reconcile that previews every removal and writes only after the operator confirms (spec 019). The one scheduled exception: a schedule may change a policy boundary's group membership, removing only members snapl itself wrote (ADR-0006).
 
 ## Use Cases
 
@@ -126,6 +132,9 @@ Spine-leaf eBGP underlay on Nokia SR Linux. Demonstrates the full NAF feedback l
 
 ### Site Edge (next)
 A manufacturing site edge on SR Linux: office and OT segments, and a WAN uplink over eBGP to a carrier router. Intent includes a segmentation rule (the OT segment cannot reach the WAN except a named subnet), so drift on a security control is detected and reconciled like any other drift. Tracked in #117.
+
+### App Policy (specified, not built)
+Application owners publish services and consume each other's in the Source of Truth, with no device, address or vendor in them. An Infrahub generator compiles them, with the organisation's segmentation standard, onto the policy boundaries it requires: the host firewall on each application host and a stateful firewall between zones (nftables on Linux). Drift on a boundary is named by service and consumer. Spec 019, tracked in #429.
 
 ### Roadmap (not started)
 SD-WAN (hub/spoke overlay) and WAN backbone (IS-IS/MPLS-style underlay, traffic engineering).
@@ -139,8 +148,11 @@ SD-WAN (hub/spoke overlay) and WAN backbone (IS-IS/MPLS-style underlay, traffic 
 - pytest with strict markers
 - Infrahub (OpsMill) as Source of Truth
 - Temporal for durable workflow orchestration
-- Containerlab + Nokia SR Linux for lab environments
+- Containerlab + Nokia SR Linux for lab environments, with Linux hosts and a Linux firewall node for policy boundaries (FRR routes the firewall node in the lab only; snapl does not manage it)
 - pygnmi for gNMI operations
+- asyncssh for SSH to policy boundaries: key-only login, host keys recorded when the lab comes up (ADR-0006)
+- nftables as the policy boundaries' enforcement (ADR-0006)
+- Infrahub generators and checks, run by Infrahub from this repository's `infrahub/` folder, read from the local checkout (ADR-0006)
 - Pydantic v2 for all data models
 - Jinja2 for config template rendering
 - FastAPI and uvicorn for the read-only operator dashboard (`snapl dashboard`, ADR-0005)
@@ -193,4 +205,4 @@ Amendments require:
 2. A version bump here (major for removed or redefined principles, minor for added ones, patch for wording)
 3. A PR the maintainer merges
 
-**Version**: 2.2.0 | **Ratified**: 2026-04-14 | **Last Amended**: 2026-11-13 (ADR-0005 Decision 2: the dashboard UI toolchain; Principle III covers UI code)
+**Version**: 3.0.0 | **Ratified**: 2026-04-14 | **Last Amended**: 2026-12-16 (ADR-0006: policy boundaries as a second target class; Principle VI redefined, Principle VIII.5's removal paths)
