@@ -27,6 +27,8 @@ async def update_groups(self, desired: DesiredState) -> ApplyResult:
 | `NftExecutor` | one `nft -f -` with `add element` / `delete element`; refuses if `inet snapl` is absent (caller deploys instead) | `test_nft_executor.py` |
 | `PlatformExecutor` | forwards by `desired.device.platform` | `test_routing.py` |
 
+Both nft implementations run `nft` as `sudo -n nft ...` over SSH as `SNAPL_SSH_USER`: the lab's user may run `/usr/sbin/nft` as root and nothing else (PR B, `containerlab/images/common/sudoers`).
+
 Every other ABC method keeps its contract. For `NftExecutor`: `apply` is the atomic full replace (research R4); `dry_run` renders the script without connecting; `dry_run_remove` and `remove` refuse every path (`snapl remove` does not cover policy boundaries in this feature; the confirmed reconcile is the removal path).
 
 ## 2. Collector: no ABC change

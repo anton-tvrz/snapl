@@ -70,6 +70,7 @@ One `/24` per lab, on a dedicated bridge (issue #90):
 | 172.20.20.0/24 | `clab` (default) | project-network-synapse-quattro — spine-leaf-lab |
 | **172.20.21.0/24** | **`clab-snapl`** | **snapl — dcfabric** |
 | **172.20.22.0/24** | **`clab-snapl-site-edge`** | **snapl — site_edge** (spec 008) |
+| **172.20.23.0/24** | **`clab-snapl-app-policy`** | **snapl — app_policy** (spec 019) |
 
 snapl's node pins live in `containerlab/dcfabric.yml` and are seeded as each
 device's `lab_node_name` (issue #96). Those two files are one address registry
@@ -78,6 +79,10 @@ if they diverge.
 
 The site_edge lab's pins live in `containerlab/site_edge.yml`: `site-edge-01`
 .11, `carrier-a` .21, and the four traffic hosts .31 to .34.
+
+The app_policy lab's pins live in `containerlab/app_policy.yml`: `fw-01` .11,
+`dc-leaf` .21, `corp-host` .31, and the application hosts `web-01`, `api-01`,
+`db-01` and `api-02` .41 to .44.
 `tests/unit/test_containerlab/test_site_edge_topology.py` guards them, and
 checks that the /24 overlaps neither of the two above.
 

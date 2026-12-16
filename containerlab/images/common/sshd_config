@@ -1,0 +1,13 @@
+# sshd for the app_policy lab's nodes (spec 019 FR-038): key-only, user snapl only.
+# Replaces the image's default config whole, so no default line can win first.
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+AuthorizedKeysFile .ssh/authorized_keys
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers snapl
+X11Forwarding no
+AllowTcpForwarding no
+Subsystem sftp internal-sftp

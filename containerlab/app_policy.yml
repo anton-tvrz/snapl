@@ -1,0 +1,122 @@
+# snapl app_policy lab: a corp host behind a Linux firewall, an SR Linux leaf,
+# and four application hosts (spec 019, research R6 and R12).
+#
+#   corp-host ── fw-01 ── dc-leaf ─┬─ web-01   orders-web, 443
+#                                  ├─ api-01   orders-api, 8080
+#                                  ├─ db-01    orders-db, 5432
+#                                  └─ api-02   spare, not in the seed's inventory
+#
+# fw-01 and the hosts are policy boundaries: snapl reaches them over SSH as
+# `snapl`, with the lab's key (.snapl/app_policy_id_ed25519) and the host keys
+# dev.lab-deploy records (.snapl/app_policy_known_hosts). dc-leaf is a network
+# device, configured from intent over gNMI.
+#
+# Deploy / destroy beside dcfabric and site_edge (see README.md here):
+#   uv run invoke dev.lab-deploy --use-case app_policy
+#   uv run invoke dev.lab-destroy --use-case app_policy
+
+name: app-policy
+
+# Its own management network, the next free /24 after site_edge's, registered
+# in dev/knowledge/host-resource-registry.md. The pins are the SoT's dial
+# targets (lab_node_name): change both together.
+mgmt:
+  network: clab-snapl-app-policy
+  ipv4-subnet: 172.20.23.0/24
+
+topology:
+  kinds:
+    nokia_srlinux:
+      # The same pinned image as dcfabric (#122).
+      image: ghcr.io/nokia/srlinux:26.3.1
+      startup-config: srlinux-insecure-gnmi.partial.cfg
+    linux:
+      # Built locally by `uv run invoke dev.lab-images`; `lab` follows the
+      # Dockerfiles' current content.
+      image: snapl/app-host:lab
+
+  nodes:
+    dc-leaf:
+      kind: nokia_srlinux
+      type: ixr-d2
+      mgmt-ipv4: 172.20.23.21
+
+    # Data-plane routes cover 10.60.0.0/16 only: each node's default route
+    # stays on the management network, so SSH replies to the Mac never take
+    # the data plane.
+    fw-01:
+      kind: linux
+      image: snapl/fw:lab
+      mgmt-ipv4: 172.20.23.11
+      sysctls:
+        net.ipv4.ip_forward: 1
+      binds:
+        - ../.snapl/app_policy_id_ed25519.pub:/etc/snapl/authorized_keys:ro
+        - app_policy/fw-01-frr.conf:/etc/frr/frr.conf:ro
+      exec:
+        - ip addr add 10.60.10.1/24 dev eth1
+        - ip addr add 10.60.1.1/31 dev eth2
+
+    corp-host:
+      kind: linux
+      mgmt-ipv4: 172.20.23.31
+      binds:
+        - ../.snapl/app_policy_id_ed25519.pub:/etc/snapl/authorized_keys:ro
+      exec:
+        - ip addr add 10.60.10.10/24 dev eth1
+        - ip route add 10.60.0.0/16 via 10.60.10.1 dev eth1
+
+    web-01:
+      kind: linux
+      mgmt-ipv4: 172.20.23.41
+      env:
+        SNAPL_LISTEN: "443"
+      binds:
+        - ../.snapl/app_policy_id_ed25519.pub:/etc/snapl/authorized_keys:ro
+      exec:
+        - ip addr add 10.60.21.10/24 dev eth1
+        - ip route add 10.60.0.0/16 via 10.60.21.1 dev eth1
+
+    api-01:
+      kind: linux
+      mgmt-ipv4: 172.20.23.42
+      env:
+        SNAPL_LISTEN: "8080"
+      binds:
+        - ../.snapl/app_policy_id_ed25519.pub:/etc/snapl/authorized_keys:ro
+      exec:
+        - ip addr add 10.60.22.10/24 dev eth1
+        - ip route add 10.60.0.0/16 via 10.60.22.1 dev eth1
+
+    db-01:
+      kind: linux
+      mgmt-ipv4: 172.20.23.43
+      env:
+        SNAPL_LISTEN: "5432"
+      binds:
+        - ../.snapl/app_policy_id_ed25519.pub:/etc/snapl/authorized_keys:ro
+      exec:
+        - ip addr add 10.60.23.10/24 dev eth1
+        - ip route add 10.60.0.0/16 via 10.60.23.1 dev eth1
+
+    api-02:
+      kind: linux
+      mgmt-ipv4: 172.20.23.44
+      env:
+        SNAPL_LISTEN: "8080"
+      binds:
+        - ../.snapl/app_policy_id_ed25519.pub:/etc/snapl/authorized_keys:ro
+      exec:
+        - ip addr add 10.60.24.10/24 dev eth1
+        - ip route add 10.60.0.0/16 via 10.60.24.1 dev eth1
+
+  links:
+    # corp zone: the corp host behind the firewall.
+    - endpoints: ["corp-host:eth1", "fw-01:eth1"]
+    # The firewall's dc-side link, eBGP 65311 <-> 65310.
+    - endpoints: ["fw-01:eth2", "dc-leaf:e1-1"]
+    # dc zone: one routed /24 per host on dc-leaf.
+    - endpoints: ["dc-leaf:e1-2", "web-01:eth1"]
+    - endpoints: ["dc-leaf:e1-3", "api-01:eth1"]
+    - endpoints: ["dc-leaf:e1-4", "db-01:eth1"]
+    - endpoints: ["dc-leaf:e1-5", "api-02:eth1"]
