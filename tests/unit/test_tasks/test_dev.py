@@ -164,7 +164,7 @@ def test_every_lab_topology_exists_and_names_its_routers() -> None:
 
 def test_dev_collection_is_registered() -> None:
     collection = ns.collections["dev"]
-    assert set(collection.tasks) == {"deps", "stop", "down", "lab-deploy", "lab-destroy"}
+    assert set(collection.tasks) == {"deps", "stop", "down", "lab-deploy", "lab-destroy", "lab-images"}
 
 
 # --- the metrics store's data directory (spec 012 T024, research R6) ----------
@@ -210,3 +210,171 @@ def test_down_with_volumes_never_names_snapl() -> None:
     dev.down(ctx, volumes=True)
 
     assert not any(".snapl" in command for command in _run_commands(ctx))
+
+
+# --- the app_policy lab: local images, a key pair, recorded host keys (spec 019 T009) ---
+
+
+@pytest.fixture
+def app_policy(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """The app_policy lab with its key and known_hosts under a temp dir, never the checkout's .snapl/."""
+    import dataclasses
+
+    lab = dataclasses.replace(
+        dev.LABS["app_policy"],
+        ssh_key=tmp_path / ".snapl" / "app_policy_id_ed25519",
+        known_hosts=tmp_path / ".snapl" / "app_policy_known_hosts",
+    )
+    monkeypatch.setitem(dev.LABS, "app_policy", lab)
+    return lab
+
+
+def _inspect_finds_nothing(command: str, **_kwargs) -> MagicMock:
+    result = MagicMock()
+    result.ok = not command.startswith("docker image inspect")
+    return result
+
+
+def test_app_policy_is_a_lab() -> None:
+    lab = dev.LABS["app_policy"]
+    assert lab.prefix == "clab-app-policy-"
+    assert lab.topology.name == "app_policy.yml"
+    assert lab.routers == ("dc-leaf",)
+    assert lab.images == ("app-host", "fw")
+
+
+def test_the_other_labs_have_no_images_key_or_known_hosts() -> None:
+    for use_case in ("dcfabric", "site_edge"):
+        lab = dev.LABS[use_case]
+        assert (lab.images, lab.ssh_key, lab.known_hosts) == ((), None, None), use_case
+
+
+def test_the_app_policy_key_and_known_hosts_live_under_dot_snapl() -> None:
+    """.snapl/ is git-ignored: the private key never reaches a commit."""
+    from tasks.shared import PROJECT_ROOT
+
+    lab = dev.LABS["app_policy"]
+    assert lab.ssh_key == PROJECT_ROOT / ".snapl" / "app_policy_id_ed25519"
+    assert lab.known_hosts == PROJECT_ROOT / ".snapl" / "app_policy_known_hosts"
+
+
+def test_an_image_tag_is_the_hash_of_what_builds_it() -> None:
+    tag = dev.image_tag("app-host")
+    name, _, digest = tag.partition(":")
+    assert name == "snapl/app-host"
+    assert len(digest) == 12
+    assert all(c in "0123456789abcdef" for c in digest)
+    assert dev.image_tag("fw") != tag.replace("app-host", "fw")
+
+
+def test_the_hash_covers_the_dockerfile_and_the_shared_files(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "common").mkdir()
+    (tmp_path / "x").mkdir()
+    (tmp_path / "common" / "sshd_config").write_text("a")
+    (tmp_path / "x" / "Dockerfile").write_text("FROM y")
+    monkeypatch.setattr(dev, "LAB_IMAGES_DIR", tmp_path)
+    first = dev.image_tag("x")
+
+    (tmp_path / "common" / "sshd_config").write_text("b")
+    second = dev.image_tag("x")
+    (tmp_path / "x" / "Dockerfile").write_text("FROM z")
+
+    assert len({first, second, dev.image_tag("x")}) == 3
+
+
+def test_lab_images_builds_both_when_neither_exists() -> None:
+    ctx = _ctx()
+    ctx.run.side_effect = _inspect_finds_nothing
+    dev.lab_images(ctx)
+    builds = [c for c in _run_commands(ctx) if c.startswith("docker build")]
+    assert len(builds) == 2
+    for name in ("app-host", "fw"):
+        [build] = [b for b in builds if f"containerlab/images/{name}/Dockerfile" in b]
+        assert f"-t {dev.image_tag(name)}" in build
+        assert build.rstrip().endswith("containerlab/images")
+
+
+def test_lab_images_skips_a_tag_that_exists_and_still_points_lab_at_it() -> None:
+    ctx = _ctx()  # MagicMock results: every inspect succeeds
+    dev.lab_images(ctx)
+    commands = _run_commands(ctx)
+    assert not any(c.startswith("docker build") for c in commands)
+    for name in ("app-host", "fw"):
+        assert f"docker tag {dev.image_tag(name)} snapl/{name}:lab" in commands
+
+
+def test_lab_deploy_app_policy_builds_images_and_a_key_before_deploying(app_policy) -> None:
+    order: list[str] = []
+    ctx = _ctx()
+
+    def run(command: str, **kwargs):
+        order.append(command)
+        return _inspect_finds_nothing(command)
+
+    ctx.run.side_effect = run
+    dev.lab_deploy(ctx, use_case="app_policy")
+
+    deploy = next(i for i, c in enumerate(order) if "containerlab deploy" in c)
+    assert "containerlab/app_policy.yml" in order[deploy]
+    assert any(c.startswith("docker build") for c in order[:deploy])
+    [keygen] = [i for i, c in enumerate(order) if c.startswith("ssh-keygen")]
+    assert keygen < deploy
+    assert "-t ed25519" in order[keygen]
+    assert "-N ''" in order[keygen]
+    assert str(app_policy.ssh_key) in order[keygen]
+
+
+def test_lab_deploy_app_policy_never_overwrites_an_existing_key(app_policy) -> None:
+    app_policy.ssh_key.parent.mkdir(parents=True)
+    app_policy.ssh_key.write_text("existing")
+    ctx = _ctx()
+    dev.lab_deploy(ctx, use_case="app_policy")
+    assert not any(c.startswith("ssh-keygen") for c in _run_commands(ctx))
+    assert app_policy.ssh_key.read_text() == "existing"
+
+
+def test_lab_deploy_app_policy_records_every_linux_nodes_host_key(app_policy) -> None:
+    import yaml
+
+    ctx = _ctx()
+    dev.lab_deploy(ctx, use_case="app_policy")
+    commands = _run_commands(ctx)
+    deploy = next(i for i, c in enumerate(commands) if "containerlab deploy" in c)
+    [scan] = [c for c in commands if "ssh-keyscan" in c]
+    assert commands.index(scan) > deploy
+
+    nodes = yaml.safe_load(app_policy.topology.read_text())["topology"]["nodes"]
+    linux = {n["mgmt-ipv4"] for n in nodes.values() if n.get("kind") == "linux"}
+    assert len(linux) == 6
+    for address in linux:
+        assert address in scan
+    assert nodes["dc-leaf"]["mgmt-ipv4"] not in scan
+
+
+def test_the_known_hosts_file_is_replaced_whole(app_policy) -> None:
+    """Host keys are new on every deploy; a stale line would be a mismatch, refused (FR-038)."""
+    ctx = _ctx()
+    dev.lab_deploy(ctx, use_case="app_policy")
+    [scan] = [c for c in _run_commands(ctx) if "ssh-keyscan" in c]
+    assert ">>" not in scan.replace('>> "$tmp"', "")
+    assert f'mv "$tmp" {app_policy.known_hosts}' in scan
+    assert "-t ed25519" in scan
+
+
+def test_lab_deploy_app_policy_strips_tls_on_dc_leaf_only(app_policy) -> None:
+    ctx = _ctx()
+    dev.lab_deploy(ctx, use_case="app_policy")
+    [strip] = [c for c in _run_commands(ctx) if "tls-profile" in c]
+    assert "c=clab-app-policy-dc-leaf" in strip
+    for host in ("fw-01", "corp-host", "web-01"):
+        assert host not in strip
+
+
+@pytest.mark.parametrize("use_case", ["dcfabric", "site_edge"])
+def test_the_other_labs_deploy_as_before(use_case: str) -> None:
+    ctx = _ctx()
+    dev.lab_deploy(ctx, use_case=use_case)
+    commands = _run_commands(ctx)
+    assert len(commands) == 2
+    assert "containerlab deploy" in commands[0]
+    assert not any(word in " ".join(commands) for word in ("docker build", "ssh-keygen", "ssh-keyscan"))

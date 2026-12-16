@@ -1,0 +1,2 @@
+# snapl manages nftables on a policy boundary and nothing else (spec 019 research R4).
+snapl ALL=(root) NOPASSWD: /usr/sbin/nft

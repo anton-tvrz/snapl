@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shlex
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -30,6 +31,11 @@ class Lab:
     prefix: str
     # The SR Linux nodes. Hosts are left out: they have no gNMI to fix.
     routers: tuple[str, ...]
+    # Policy boundaries (spec 019): the local images the lab runs, the key
+    # pair snapl logs in with, and where their host keys are recorded.
+    images: tuple[str, ...] = ()
+    ssh_key: Path | None = None
+    known_hosts: Path | None = None
 
 
 LABS: dict[str, Lab] = {
@@ -43,7 +49,19 @@ LABS: dict[str, Lab] = {
         prefix="clab-site-edge-",
         routers=("site-edge-01", "carrier-a"),
     ),
+    "app_policy": Lab(
+        topology=PROJECT_ROOT / "containerlab" / "app_policy.yml",
+        prefix="clab-app-policy-",
+        routers=("dc-leaf",),
+        images=("app-host", "fw"),
+        ssh_key=PROJECT_ROOT / ".snapl" / "app_policy_id_ed25519",
+        known_hosts=PROJECT_ROOT / ".snapl" / "app_policy_known_hosts",
+    ),
 }
+
+# The app_policy lab's images (spec 019 research R6): one directory each, plus
+# the files they share in common/. The directory is the build context.
+LAB_IMAGES_DIR = PROJECT_ROOT / "containerlab" / "images"
 
 # Prometheus's data, bind-mounted by the compose file (spec 012 R6). Under
 # .snapl/ so that `down --volumes` (demo.reset) never touches it.
@@ -102,13 +120,85 @@ def _lab(use_case: str) -> Lab:
         raise ValueError(f"no lab for use case {use_case!r}; known: {', '.join(sorted(LABS))}") from None
 
 
+def image_tag(name: str) -> str:
+    """``snapl/<name>:<hash>``, the hash of the Dockerfile and the shared files it copies."""
+    digest = hashlib.sha256()
+    sources = [LAB_IMAGES_DIR / name / "Dockerfile", *sorted((LAB_IMAGES_DIR / "common").iterdir())]
+    for source in sources:
+        digest.update(source.relative_to(LAB_IMAGES_DIR).as_posix().encode())
+        digest.update(source.read_bytes())
+    return f"snapl/{name}:{digest.hexdigest()[:12]}"
+
+
+def _build_images(ctx, names: tuple[str, ...]) -> None:
+    """Build each image unless its content tag exists, then point ``:lab``, the tag the topology runs, at it."""
+    for name in names:
+        tag = image_tag(name)
+        if ctx.run(f"docker image inspect {tag}", hide=True, warn=True).ok:
+            print(f"{tag}: already built")
+        else:
+            dockerfile = shlex.quote(str(LAB_IMAGES_DIR / name / "Dockerfile"))
+            execute_command(ctx, f"docker build -f {dockerfile} -t {tag} {shlex.quote(str(LAB_IMAGES_DIR))}")
+        execute_command(ctx, f"docker tag {tag} snapl/{name}:lab")
+
+
+@task
+def lab_images(ctx):
+    """Build the app_policy lab's local images (spec 019), skipping any already built."""
+    _build_images(ctx, LABS["app_policy"].images)
+
+
 @task(help={"use-case": f"Whose lab to deploy: {', '.join(sorted(LABS))} (default: {DEFAULT_LAB})"})
 def lab_deploy(ctx, use_case: str = DEFAULT_LAB):
-    """Deploy a use case's Containerlab topology (dcfabric: 2 spines, 4 leaves; site_edge: R13)."""
+    """Deploy a use case's Containerlab topology (dcfabric: 2 spines, 4 leaves; site_edge: R13; app_policy: R12)."""
     lab = _lab(use_case)
+    _build_images(ctx, lab.images)
+    if lab.ssh_key is not None:
+        _ensure_key(ctx, lab.ssh_key)
     execute_command(ctx, _clab_command(f"containerlab deploy --topo {shlex.quote(str(lab.topology))}"))
     _strip_gnmi_tls(ctx, lab)
     print(f"Lab is up. gNMI (plaintext) on {', '.join(lab.prefix + r for r in lab.routers)}:57400, admin/NokiaSrl1!")
+    if lab.known_hosts is not None:
+        _record_host_keys(ctx, lab.known_hosts, _ssh_addresses(lab))
+        print(f"SSH (key only) as snapl with {lab.ssh_key}; host keys in {lab.known_hosts}")
+
+
+def _ensure_key(ctx, path: Path) -> None:
+    """Generate the lab's key pair once. An existing key is never replaced."""
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    execute_command(ctx, f"ssh-keygen -q -t ed25519 -N '' -C snapl-lab -f {shlex.quote(str(path))}")
+
+
+def _ssh_addresses(lab: Lab) -> list[str]:
+    """The management pin of every linux node in the topology: the nodes snapl reaches over SSH."""
+    import yaml  # noqa: PLC0415 - keeps `invoke --list` import-light
+
+    nodes = yaml.safe_load(lab.topology.read_text())["topology"]["nodes"]
+    return [node["mgmt-ipv4"] for node in nodes.values() if node.get("kind") == "linux"]
+
+
+def _record_host_keys(ctx, known_hosts: Path, addresses: list[str]) -> None:
+    """Write each node's ed25519 host key to ``known_hosts``, replacing the file whole.
+
+    Host keys are generated when a node starts, so a line from an earlier
+    deploy would be a mismatch, which snapl refuses (spec 019 FR-038). Waits
+    for each sshd, up to a minute.
+    """
+    target = shlex.quote(str(known_hosts))
+    script = f"""
+        tmp={target}.new; : > "$tmp"
+        for a in {" ".join(addresses)}; do
+          n=0
+          until key=$(ssh-keyscan -T 3 -t ed25519 "$a" 2>/dev/null) && [ -n "$key" ]; do
+            n=$((n+1)); [ $n -ge 30 ] && {{ echo "no SSH host key from $a" >&2; exit 1; }}; sleep 2
+          done
+          printf '%s\\n' "$key" >> "$tmp"
+        done
+        mv "$tmp" {target}
+        """
+    execute_command(ctx, script)
 
 
 def _strip_gnmi_tls(ctx, lab: Lab):

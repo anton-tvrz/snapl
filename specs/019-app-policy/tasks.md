@@ -45,15 +45,15 @@
 **Purpose**: the constitution allows a second target class before any code exists (FR-033, research R14).
 
 - [x] T001 Point `.specify/feature.json` at `specs/019-app-policy` (done with the spec commit `567f65e`). Umbrella issue #429 opened and on the project board.
-- [ ] T002 Write dev/adr/0006-policy-boundaries-target-class.md from dev/adr/template.md: context (spec 019, the audience's host and firewall policy, laptop-only arm64 lab), decision (research R14's four points), consequences (Principle VI redefined; VIII.5 removal path on boundaries is the previewed reconcile; the spec 013 FR-012 exception for snapl-provenance group members; Infrahub generators and checks, asyncssh, nftables, FRR lab-only in the stack), alternatives (SR Linux ACLs only; docker exec; snapl-side compiler).
-- [ ] T003 Amend .specify/memory/constitution.md to 3.0.0 (major: Principle VI redefined):
+- [x] T002 Write dev/adr/0006-policy-boundaries-target-class.md from dev/adr/template.md: context (spec 019, the audience's host and firewall policy, laptop-only arm64 lab), decision (research R14's four points), consequences (Principle VI redefined; VIII.5 removal path on boundaries is the previewed reconcile; the spec 013 FR-012 exception for snapl-provenance group members; Infrahub generators and checks, asyncssh, nftables, FRR lab-only in the stack), alternatives (SR Linux ACLs only; docker exec; snapl-side compiler).
+- [x] T003 Amend .specify/memory/constitution.md to 3.0.0 (major: Principle VI redefined):
   - Principle VI: "one implementation per target class": network devices are SR Linux over gNMI, policy boundaries are Linux nftables over SSH; named seams gain the nft renderer and template, the nft adapter and the platform registration in the worker bootstrap; workflows and models still never name a vendor or platform;
   - Principle VIII.5: on a policy boundary, removal of undesired config happens only through a previewed, confirmed reconcile;
   - Technology Stack: Infrahub generators and checks (from this repository), asyncssh, nftables; FRR in the lab only;
   - Use Cases: "App Policy" after "Site Edge";
   - version line `3.0.0`, Last Amended with ADR-0006.
-- [ ] T004 [P] Update the schemas README (packages/intent/snapl_intent/schemas/README.md) note about `business_intent.yml` to say spec 019 replaces it (the file itself goes in PR F).
-- [ ] T005 Open PR A with `skip-changelog`. **The maintainer merges it** (constitution Governance). Not merged by an agent.
+- [x] T004 [P] Update the schemas README (packages/intent/snapl_intent/schemas/README.md) note about `business_intent.yml` to say spec 019 replaces it (the file itself goes in PR F).
+- [x] T005 Open PR A with `skip-changelog`. **The maintainer merges it** (constitution Governance). Not merged by an agent.
 
 **Checkpoint**: constitution 3.0.0 on `main`.
 
@@ -65,32 +65,32 @@
 
 ### Tests (write first, verify they fail)
 
-- [ ] T006 [P] Write tests/unit/test_containerlab/test_app_policy_topology.py, a sibling of test_site_edge_topology.py:
+- [x] T006 [P] Write tests/unit/test_containerlab/test_app_policy_topology.py, a sibling of test_site_edge_topology.py:
   - lab name `app-policy`, bridge `clab-snapl-app-policy`, subnet `172.20.23.0/24`; every node's mgmt pin inside it;
   - the /24 overlaps none of 172.20.20.0/24, 172.20.21.0/24, 172.20.22.0/24;
   - nodes and data addresses of research R12 (`corp-host`, `fw-01`, `dc-leaf`, `web-01`, `api-01`, `db-01`, `api-02`); `dc-leaf` uses the same pinned SR Linux image as containerlab/dcfabric.yml; `fw-01` and hosts use the local images `snapl/fw` and `snapl/app-host`;
   - links: corp-host–fw-01, fw-01–dc-leaf, dc-leaf to each dc host;
   - every linux node mounts the lab's public key for user `snapl`; providers start their `socat` listeners in `exec` (web-01 443, api-01 and api-02 8080, db-01 5432).
-- [ ] T007 [P] Extend tests/unit/test_containerlab/test_topology.py's registry guard (or its equivalent) so dev/knowledge/host-resource-registry.md must list `172.20.23.0/24` / `clab-snapl-app-policy`.
-- [ ] T008 [P] Write tests/unit/test_containerlab/test_lab_images.py: containerlab/images/app-host/Dockerfile and containerlab/images/fw/Dockerfile exist; base images are pinned by digest; app-host installs `nftables`, `openssh-server`, `socat`, `curl`; fw is FRR-based and installs `nftables` and `openssh-server`; both create user `snapl` with key-only SSH (`PasswordAuthentication no`).
-- [ ] T009 [P] Extend tests/unit/test_tasks/ (the dev tasks tests):
+- [x] T007 [P] Extend tests/unit/test_containerlab/test_topology.py's registry guard (or its equivalent) so dev/knowledge/host-resource-registry.md must list `172.20.23.0/24` / `clab-snapl-app-policy`.
+- [x] T008 [P] Write tests/unit/test_containerlab/test_lab_images.py: containerlab/images/app-host/Dockerfile and containerlab/images/fw/Dockerfile exist; base images are pinned by digest; app-host installs `nftables`, `openssh-server`, `socat`, `curl`; fw is FRR-based and installs `nftables` and `openssh-server`; both create user `snapl` with key-only SSH (`PasswordAuthentication no`).
+- [x] T009 [P] Extend tests/unit/test_tasks/ (the dev tasks tests):
   - `LABS` has `app_policy` with prefix `clab-app-policy-` and topology containerlab/app_policy.yml;
   - `dev.lab-images` builds both images tagged with the Dockerfile's content hash, and skips a tag that exists;
   - `dev.lab-deploy --use-case app_policy` builds images first, generates `.snapl/app_policy_id_ed25519` once (never overwrites), and after deploy runs `ssh-keyscan` against every policy node's mgmt address into `.snapl/app_policy_known_hosts`, replacing that file whole;
   - `dev.lab-deploy` for dcfabric and site_edge is unchanged.
-- [ ] T010 [P] Write tests/unit/test_scripts/test_capture_nft_state.py for dev/scripts/capture_nft_state.py: given a node and a label, it runs `nft -j list ruleset` over SSH with the lab key and known_hosts, and writes `tests/unit/test_orchestrator/fixtures/nft_<node>_<label>.json` plus a provenance line in the fixtures README. SSH faked at its one call.
+- [x] T010 [P] Write tests/unit/test_dev_scripts/test_capture_nft_state.py for dev/scripts/capture_nft_state.py: given a node and a label, it runs `nft -j list ruleset` over SSH with the lab key and known_hosts, and writes `tests/unit/test_orchestrator/fixtures/nft_<node>_<label>.json` plus a provenance line in the fixtures README. SSH faked at its one call.
 
 ### Implementation
 
-- [ ] T011 Write containerlab/images/app-host/Dockerfile and containerlab/images/fw/Dockerfile (research R6). fw enables `net.ipv4.ip_forward`.
-- [ ] T012 Write containerlab/app_policy.yml and containerlab/app_policy/fw-01-frr.conf (FRR AS 65311, eBGP to dc-leaf 10.60.1.0, announces 10.60.10.0/24). Host addresses, default routes and listeners via `exec`.
-- [ ] T013 Register `172.20.23.0/24` / `clab-snapl-app-policy` in dev/knowledge/host-resource-registry.md.
-- [ ] T014 In tasks/dev.py: `LABS["app_policy"]`; `lab_images` task; key generation and `ssh-keyscan` in `lab_deploy` for `app_policy` only. Add `.snapl/app_policy_*` to .gitignore if `.snapl/` is not already ignored.
-- [ ] T015 Write dev/scripts/capture_nft_state.py.
-- [ ] T016 Add an app_policy section to containerlab/README.md: nodes, addresses, key and known_hosts files, how to rebuild images.
-- [ ] T017 **Needs the lab** Build both images on the Mac (`uv run invoke dev.lab-images`) and record the build time and image sizes in the PR body (spike S3, first half).
-- [ ] T018 **Needs the lab** `uv run invoke dev.lab-deploy --use-case app_policy` beside a running dcfabric lab: all nodes up, known_hosts written, `ssh -i … snapl@<web-01>` works, `nft list ruleset` runs inside each linux node.
-- [ ] T019 Add the PR B changelog fragment.
+- [x] T011 Write containerlab/images/app-host/Dockerfile and containerlab/images/fw/Dockerfile (research R6). fw enables `net.ipv4.ip_forward`.
+- [x] T012 Write containerlab/app_policy.yml and containerlab/app_policy/fw-01-frr.conf (FRR AS 65311, eBGP to dc-leaf 10.60.1.0, announces 10.60.10.0/24). Host addresses, default routes and listeners via `exec`.
+- [x] T013 Register `172.20.23.0/24` / `clab-snapl-app-policy` in dev/knowledge/host-resource-registry.md.
+- [x] T014 In tasks/dev.py: `LABS["app_policy"]`; `lab_images` task; key generation and `ssh-keyscan` in `lab_deploy` for `app_policy` only. Add `.snapl/app_policy_*` to .gitignore if `.snapl/` is not already ignored.
+- [x] T015 Write dev/scripts/capture_nft_state.py.
+- [x] T016 Add an app_policy section to containerlab/README.md: nodes, addresses, key and known_hosts files, how to rebuild images.
+- [x] T017 **Needs the lab** Build both images on the Mac (`uv run invoke dev.lab-images`) and record the build time and image sizes in the PR body (spike S3, first half).
+- [x] T018 **Needs the lab** `uv run invoke dev.lab-deploy --use-case app_policy` beside a running dcfabric lab: all nodes up, known_hosts written, `ssh -i … snapl@<web-01>` works, `nft list ruleset` runs inside each linux node.
+- [x] T019 Add the PR B changelog fragment.
 
 **Checkpoint**: `uv run invoke test-unit` green; the lab deploys and every policy node is reachable over key-only SSH.
 
