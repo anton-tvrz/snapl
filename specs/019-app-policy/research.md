@@ -20,6 +20,13 @@ Decisions taken while planning, each with its rationale and the alternatives rej
 
 **Spike S1 (plan-changing)**: On the dev stack, register `infrahub/` as a repository from `/remote/snapl`; create a branch, add a consumption, open a proposed change. Confirm: (a) the generator runs on the branch and its objects appear in the diff; (b) the check runs and can fail the change; (c) removed consumptions delete their generated objects; (d) whether a read-only repository suffices or a read-write one is needed; (e) how long a generator run takes on the seed (it bounds the inventory interval, R9). If (a) fails, escalate: the fallback is the snapl-side compiler with `snapl policy show`, which the maintainer rejected once.
 
+**S1 outcome (2026-12-17, [spikes.md](spikes.md#s1-an-infrahub-generator-and-check-from-this-checkout-t027))**: (a), (b), (d), (e) as planned: a read-only local-path repository is enough, generated objects appear in the proposed-change diff, a check fails the change with its message, and a run takes about 11 s. Four corrections to the decision above, for PR F:
+
+- `.infrahub.yml` sits at the **repository root**, not in the folder: Infrahub reads no other place.
+- The folder is renamed from `infrahub/` (suggested `infrahub_repo/`): Infrahub imports `<folder>/app_policy/generator.py` as `<folder>.app_policy.generator`, and `infrahub.…` resolves to Infrahub's own package. Modules inside import each other relatively.
+- The generator runs on **one anchor target** with one query for the whole policy area, not one target per service. The SDK deletes what a run stops producing only within that run's target, and only when the run produces something; a deleted or rule-less per-service target leaves its rules behind. A whole-area run always produces every service's host rule, so a removed consumption's firewall rule is deleted (US3, FR-013). PR F picks the anchor object.
+- Register the repository on `main`: a read-only repository imports its definitions into the branch it is created on. The proposed-change pipeline does not re-run when the branch changes; the operator re-runs it (UI or `CoreProposedChangeRunCheck`).
+
 ---
 
 ## R2. Generated rule shape: one `PolicyRule` per service per boundary
@@ -63,6 +70,8 @@ Nested `<service>-consumers` groups are flattened here: one nft rule per consume
 **Alternatives**: iptables (legacy, no atomic table replace, no JSON output). One nft rule per service with an anonymous set of consumer addresses (loses the group names on the device and the per-consumer drift name).
 
 **Spike S2**: an arm64 image with `nft` and `sshd` (R6); `nft -j list ruleset` round-trips comments on rules and on set elements; the add/delete/define idiom is accepted in one `nft -f`.
+
+**S2 outcome (2026-12-17, [spikes.md](spikes.md#s2-and-n2-the-ruleset-of-contracts-5-t022))**: as planned. The replace is one kernel transaction, a re-apply is identical except the table handle, comments round-trip, and hyphenated set names are accepted. Two changes for PR E: the base rules (`ct state established,related accept`, `iifname "lo" accept`) get a comment (for example `snapl|base`) and are protected like `snapl|management`, because a rule without a `snapl|` comment must mean "not from intent"; and whether a firewall's protected set allows its BGP peer (today only fw-01's outbound session survives `policy drop`) is a product call. Every node also ships with Docker's `ip nat` table, which is never foreign.
 
 ---
 
@@ -132,6 +141,8 @@ New concrete implementations: `snapl_executor/nft/` (renderer + SSH apply) and `
 **Alternatives**: Full replace on schedule (silently deletes hand-added rules: violates VIII.5). Recording the last-deployed membership in the audit log (state outside the device that can disagree with it).
 
 **Spike S4**: nft set-element comments survive `nft -j list ruleset` and `add element`/`delete element` with comments in one `nft -f`.
+
+**S4 outcome (2026-12-17)**: as planned. A commented element reads back as `{"elem": {"val": …, "comment": "snapl"}}`, an element without a comment as a bare address string; add and delete in one `nft -f` leave a hand-added member alone.
 
 ---
 

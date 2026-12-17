@@ -100,18 +100,18 @@
 
 **Purpose**: settle the four facts the plan cannot settle from a desk (research S1 to S4), and capture every device shape PRs E and F are written against (plan, Live Evidence N1 to N7). Findings go into specs/019-app-policy/spikes.md as they land; raw output under `.snapl/lab/<date>/spec019/`.
 
-- [ ] T020 **Needs the lab** S3: FRR on fw-01 peers eBGP with dc-leaf. Configure dc-leaf by hand for the spike only (interfaces, eBGP AS 65310); record `show network-instance default protocols bgp neighbor` and `vtysh -c 'show bgp summary'`. Ping corp-host → web-01 with no nft config anywhere.
-- [ ] T021 **Needs the lab** N1: capture the factory `nft -j list ruleset` on corp-host, web-01 and fw-01 with T015's tool. Record which tables the images ship with: these decide whether `foreign_table` needs a protected entry (data-model §4).
-- [ ] T022 **Needs the lab** S2 + N2: hand-write the expected ruleset of contracts §5 for db-01 and for fw-01 (from data-model §6), apply it with `nft -f -` over SSH including the `table inet snapl {}` / `delete table` / redefine idiom, twice. Capture `nft -j list ruleset` after each. Confirm: one transaction; second apply identical; rule comments `snapl|…` round-trip; set element comments `snapl` round-trip (S4).
-- [ ] T023 **Needs the lab** S4: on db-01, in one `nft -f`, `add element` with `comment "snapl"` and `delete element` of a commented member; add a member by hand without a comment first and confirm it survives and shows no comment in JSON. Capture as N6. **If element comments are not supported or not shown in JSON, stop and report** (research R9 fallback is a plan change).
-- [ ] T024 **Needs the lab** N3: from N2's converged state, insert by hand `ip saddr 10.60.21.10 tcp dport 5432 accept` into db-01's `inet snapl input` and `ip saddr 10.60.10.10 ip daddr 10.60.23.10 tcp dport 5432 accept` into fw-01's `forward`. Capture both. Run the traffic checks: web-01 → db-01:5432 delivered; corp-host → db-01:5432 still blocked (spec US2 AS6).
-- [ ] T025 **Needs the lab** N4: widen db-01's `orders-db` rule to `5432-5440`; separately flip db-01's input policy to accept. Capture each.
-- [ ] T026 **Needs the lab** N5: add a member by hand to `APP0001-orders-api` on db-01; separately add a table `inet handmade` with one rule. Capture each.
-- [ ] T027 **Needs the dev stack** S1: on a scratch Infrahub branch with a throwaway two-kind schema (a "service" and a "rule"), register a minimal repository from `/remote/snapl` (bind-mount the checkout read-only at `/remote/snapl` in development/docker-compose.yml's `task-worker` and `server`), with one generator and one check. Confirm, and record with screenshots: (a) the generator runs on a branch and its objects appear in the proposed-change diff; (b) the check can fail the proposed change with a message; (c) deleting the input deletes the generated object; (d) read-only vs read-write repository; (e) generator run time. **If (a) fails with every repository form, stop and report** (research R1).
-- [ ] T028 **Needs the dev stack** Record the exact `.infrahub.yml` keys, base classes and query-variable shape the running Infrahub version accepts, in spikes.md (contracts §9 is provisional until this lands).
-- [ ] T029 Commit the fixtures `tests/unit/test_orchestrator/fixtures/nft_*.json` (N1 to N6) with provenance lines in the fixtures README (node, label, nft version, image tag, date).
-- [ ] T030 Revert the spike-only dc-leaf config by redeploying the lab. Keep the compose bind mount from T027 (PR F uses it), with a comment naming research R1.
-- [ ] T031 Write specs/019-app-policy/spikes.md: S1 to S4 outcome, each "as planned" or "plan change", and update research.md where an outcome differs. Open PR C with `skip-changelog`.
+- [x] T020 **Needs the lab** S3: FRR on fw-01 peers eBGP with dc-leaf. Configure dc-leaf by hand for the spike only (interfaces, eBGP AS 65310); record `show network-instance default protocols bgp neighbor` and `vtysh -c 'show bgp summary'`. Ping corp-host → web-01 with no nft config anywhere.
+- [x] T021 **Needs the lab** N1: capture the factory `nft -j list ruleset` on corp-host, web-01 and fw-01 with T015's tool. Record which tables the images ship with: these decide whether `foreign_table` needs a protected entry (data-model §4).
+- [x] T022 **Needs the lab** S2 + N2: hand-write the expected ruleset of contracts §5 for db-01 and for fw-01 (from data-model §6), apply it with `nft -f -` over SSH including the `table inet snapl {}` / `delete table` / redefine idiom, twice. Capture `nft -j list ruleset` after each. Confirm: one transaction; second apply identical; rule comments `snapl|…` round-trip; set element comments `snapl` round-trip (S4).
+- [x] T023 **Needs the lab** S4: on db-01, in one `nft -f`, `add element` with `comment "snapl"` and `delete element` of a commented member; add a member by hand without a comment first and confirm it survives and shows no comment in JSON. Capture as N6. **If element comments are not supported or not shown in JSON, stop and report** (research R9 fallback is a plan change).
+- [x] T024 **Needs the lab** N3: from N2's converged state, insert by hand `ip saddr 10.60.21.10 tcp dport 5432 accept` into db-01's `inet snapl input` and `ip saddr 10.60.10.10 ip daddr 10.60.23.10 tcp dport 5432 accept` into fw-01's `forward`. Capture both. Run the traffic checks: web-01 → db-01:5432 delivered; corp-host → db-01:5432 still blocked (spec US2 AS6).
+- [x] T025 **Needs the lab** N4: widen db-01's `orders-db` rule to `5432-5440`; separately flip db-01's input policy to accept. Capture each.
+- [x] T026 **Needs the lab** N5: add a member by hand to `APP0001-orders-api` on db-01; separately add a table `inet handmade` with one rule. Capture each.
+- [x] T027 **Needs the dev stack** S1: on a scratch Infrahub branch with a throwaway two-kind schema (a "service" and a "rule"), register a minimal repository from `/remote/snapl` (bind-mount the checkout read-only at `/remote/snapl` in development/docker-compose.yml's `task-worker` and `server`), with one generator and one check. Confirm, and record with screenshots: (a) the generator runs on a branch and its objects appear in the proposed-change diff; (b) the check can fail the proposed change with a message; (c) deleting the input deletes the generated object; (d) read-only vs read-write repository; (e) generator run time. **If (a) fails with every repository form, stop and report** (research R1).
+- [x] T028 **Needs the dev stack** Record the exact `.infrahub.yml` keys, base classes and query-variable shape the running Infrahub version accepts, in spikes.md (contracts §9 is provisional until this lands).
+- [x] T029 Commit the fixtures `tests/unit/test_orchestrator/fixtures/nft_*.json` (N1 to N6) with provenance lines in the fixtures README (node, label, nft version, image tag, date).
+- [x] T030 Revert the spike-only dc-leaf config by redeploying the lab. Keep the compose bind mount from T027 (PR F uses it), with a comment naming research R1.
+- [x] T031 Write specs/019-app-policy/spikes.md: S1 to S4 outcome, each "as planned" or "plan change", and update research.md where an outcome differs. Open PR C with `skip-changelog`.
 
 **Checkpoint**: every shape PRs E and F need is a committed fixture; S1 and S4 settled.
 
@@ -193,6 +193,8 @@
 ## Phase 6: The Source of Truth (PR F) — US1, US5, US6
 
 **Purpose**: apps, services, consumptions, zones and the standard live in Infrahub; the generator and check run there; the store builds a boundary's desired state from generated rules. **Needs PR C** (S1, T028, and N7 captured here).
+
+**From S1 (spikes.md, research R1)**: `.infrahub.yml` goes at the repository root; PR D's `infrahub/` folder is renamed (suggested `infrahub_repo/`, with `pythonpath`, the coverage sources and `guard.py`'s import following); the generator targets one anchor object, not every service.
 
 ### Tests (write first, verify they fail)
 
