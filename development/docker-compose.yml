@@ -184,6 +184,9 @@ services:
         condition: service_healthy
     volumes:
       - storage_data:/opt/infrahub/storage
+      # This checkout, read-only: Infrahub reads the app_policy generator and check
+      # from it as a local-path repository (spec 019 research R1, spike S1).
+      - ..:/remote/snapl:ro
     tty: true
     healthcheck:
       test: curl -sf http://localhost:8000/api/config || exit 1
@@ -280,6 +283,9 @@ services:
         condition: service_healthy
     volumes:
       - git_remote_data:/remote
+      # This checkout, read-only: Infrahub reads the app_policy generator and check
+      # from it as a local-path repository (spec 019 research R1, spike S1).
+      - ..:/remote/snapl:ro
     tty: true
 
 volumes:

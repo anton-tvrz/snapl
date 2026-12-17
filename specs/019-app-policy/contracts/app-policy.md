@@ -105,28 +105,29 @@ Workflow ids: every write to a boundary runs as `deploy-intent-{device_id}` (res
 
 Pinned by `test_cli.py` and `test_render.py`.
 
-## 9. Infrahub repository (`infrahub/.infrahub.yml`)
+## 9. Infrahub repository (`.infrahub.yml` at the repository root)
+
+Confirmed against Infrahub 1.8.1 / SDK 1.19.0 by spike S1 (T028, [spikes.md](../spikes.md)). Paths are from the repository root; the folder is not `infrahub/` (Infrahub's own package name shadows it).
 
 ```yaml
 generator_definitions:
   - name: app_policy_rules
-    file_path: app_policy/generator.py
+    file_path: infrahub_repo/app_policy/generator.py
     class_name: AppPolicyRules
     query: app_policy_snapshot
-    targets: app_policy_services        # CoreStandardGroup of every PolicyService
-    parameters: { service_id: "id" }
+    targets: app_policy_area            # CoreStandardGroup holding ONE anchor object (chosen in PR F)
+    parameters: {}                      # the query reads the whole policy area
     convert_query_response: false
 check_definitions:
   - name: app_policy_guard
-    file_path: app_policy/guard.py
-    class_name: AppPolicyGuard
-    query: app_policy_snapshot
+    file_path: infrahub_repo/app_policy/guard.py
+    class_name: AppPolicyGuard          # its query is the class attribute `query = "app_policy_snapshot"`
 queries:
   - name: app_policy_snapshot
-    file_path: app_policy/snapshot.gql
+    file_path: infrahub_repo/app_policy/snapshot.gql
 ```
 
-The exact keys are confirmed by spike S1 against the running Infrahub version. Pinned by `test_infrahub_repo_manifest.py` (files exist, classes import, query names match) and by `test_compile.py` / `test_guard.py`.
+Pinned by `test_infrahub_repo_manifest.py` (files exist, classes import, query names match) and by `test_compile.py` / `test_guard.py`.
 
 ## 10. Environment
 
