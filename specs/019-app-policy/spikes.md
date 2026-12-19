@@ -7,7 +7,7 @@ Run on the Mac (Apple Silicon, OrbStack) against the `app-policy` lab deployed b
 | Spike | Outcome |
 | --- | --- |
 | S1: generator and check on a proposed-change branch, local-path repository | (a), (b), (d), (e) as planned; **three plan changes** (layout, module name, generator target); (c) only with one whole-area target |
-| S2: one-transaction replace, idempotent re-apply, comments round-trip | as planned, with two plan changes for PR E (below) |
+| S2: one-transaction replace, idempotent re-apply, comments round-trip | as planned, with two plan changes for PR E (below), both adopted 2026-12-19 |
 | S3: FRR on fw-01 peers eBGP with SR Linux; images run under OrbStack | as planned |
 | S4: set-element comments in `nft -j`; add and delete in one `nft -f` | as planned |
 
@@ -52,6 +52,15 @@ On db-01, a member added by hand first (`10.60.24.10`, no comment), then in one 
 | `nft_db-01_foreign-table` | `table inet handmade` with `tcp dport 5432 accept` at `priority filter - 10` | web-01 → db-01:5432 **still blocked** |
 
 A hand-made table cannot widen access: its accept ends only its own chain, and snapl's drop on the same hook still applies. It can narrow access. So the only hand-made widening is inside `inet snapl`, which is what reconcile removes (US2).
+
+## Decided 2026-12-19: base rules and the routing allowance
+
+Both S2 plan changes were adopted (#440). Raw output: `.snapl/lab/2026-12-19/spec019/` in the main checkout.
+
+- **Base rules** carry `snapl|base|established` (first in every base chain) and `snapl|base|loopback` (in `input`), and are protected. A rule without a `snapl|` comment now always means "not from intent".
+- **Routing allowance.** A firewall's `input` holds `ip saddr <peer> tcp dport 179 accept comment "snapl|routing|<peer>"` for each BGP peer, protected like management. App policy owns the data plane (`forward` on a firewall, service rules on a host); management (eth0) and the control plane (BGP) are the protected set. The peer comes from the Source of Truth as `PolicyFirewallSide.routing_peer` (data-model §1), because snapl does not read FRR's config.
+- **Proof on the lab.** dc-leaf given the S3 BGP config again, and fw-01 set to `neighbor 10.60.1.0 passive`, so only dc-leaf can open the session. Under the old ruleset, after `clear bgp *`, the session stayed `Active` for 60 s (`bgp-old-template.txt`). After the new ruleset was applied it was established within 45 s (`bgp-new-template.txt`). Passive was then removed; the session re-established.
+- **Captures re-taken.** The nine db-01 and fw-01 fixtures (N2 to N6) were captured again with the amended template and the same hand changes, so PR E's tests read what it renders. Handles are unchanged (the orders-db rule is still handle 7). The factory captures (N1) and the traffic notes above, from 2026-12-17, still hold: comments do not change matching.
 
 ## S1: an Infrahub generator and check from this checkout (T027)
 

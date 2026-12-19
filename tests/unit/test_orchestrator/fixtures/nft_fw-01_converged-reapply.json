@@ -207,7 +207,7 @@
                   "field": "sport"
                 }
               },
-              "right": 41915
+              "right": 38237
             }
           },
           {
@@ -253,7 +253,7 @@
                   "field": "sport"
                 }
               },
-              "right": 60380
+              "right": 53055
             }
           },
           {
@@ -308,7 +308,7 @@
       "table": {
         "family": "inet",
         "name": "snapl",
-        "handle": 4
+        "handle": 6
       }
     },
     {
@@ -381,6 +381,7 @@
         "table": "snapl",
         "chain": "input",
         "handle": 5,
+        "comment": "snapl|base|established",
         "expr": [
           {
             "match": {
@@ -408,6 +409,7 @@
         "table": "snapl",
         "chain": "input",
         "handle": 6,
+        "comment": "snapl|base|loopback",
         "expr": [
           {
             "match": {
@@ -455,8 +457,47 @@
       "rule": {
         "family": "inet",
         "table": "snapl",
-        "chain": "forward",
+        "chain": "input",
         "handle": 8,
+        "comment": "snapl|routing|10.60.1.0",
+        "expr": [
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "ip",
+                  "field": "saddr"
+                }
+              },
+              "right": "10.60.1.0"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "tcp",
+                  "field": "dport"
+                }
+              },
+              "right": 179
+            }
+          },
+          {
+            "accept": null
+          }
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "inet",
+        "table": "snapl",
+        "chain": "forward",
+        "handle": 9,
+        "comment": "snapl|base|established",
         "expr": [
           {
             "match": {
@@ -483,7 +524,7 @@
         "family": "inet",
         "table": "snapl",
         "chain": "forward",
-        "handle": 9,
+        "handle": 10,
         "comment": "snapl|APP0001-orders-web|APP0002-backoffice-client",
         "expr": [
           {

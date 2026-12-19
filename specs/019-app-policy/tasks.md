@@ -151,18 +151,20 @@
 
 **Purpose**: snapl can render, apply, collect and diff a policy boundary against captured shapes, with no SoT and no new workflow. **Needs PR C.**
 
+**Decided 2026-12-19 (#440, spikes.md)**: the base rules carry `snapl|base|established` and `snapl|base|loopback`, and a firewall's `input` holds `snapl|routing|<peer>` (tcp/179 from each BGP peer). Both are protected like `snapl|management`. The db-01 and fw-01 captures (N2 to N6) were re-taken with this template.
+
 ### Tests (write first, verify they fail)
 
-- [ ] T038 [P] [US1] Extend tests/unit/test_intent/test_models.py: `PolicyRuleIntent` port bounds and `protocol` literal; `AddressGroup.members` sorted and unique; `DesiredState` defaults `boundary_kind=None`, empty `policy_rules` and `address_groups`; every existing dcfabric and site_edge fixture still validates.
-- [ ] T039 [P] [US1] [US2] Extend tests/unit/test_observability/test_diff.py for the seven kinds of data-model §4:
+- [ ] T038 [P] [US1] Extend tests/unit/test_intent/test_models.py: `PolicyRuleIntent` port bounds and `protocol` literal; `AddressGroup.members` sorted and unique; `DesiredState` defaults `boundary_kind=None`, empty `policy_rules`, `address_groups` and `routing_peers`; `routing_peers` sorted and unique IPv4; every existing dcfabric and site_edge fixture still validates.
+- [ ] T039 [P] [US1] [US2] Extend tests/unit/test_observability/test_diff.py for the nine kinds of data-model §4:
   - converged normalized state (from N2) vs desired: zero items;
   - US2: a foreign rule (N3) is one undesired item at `/policy/foreign-rule[handle=…]`; a widened port (N4) is one mismatch at `/policy/rule[service=APP0001-orders-db][consumer=APP0001-orders-api]` field `port_max` with both values (FR-025); input policy accept (N4) is a mismatch on `/policy/posture[chain=input]`;
   - FR-022: a hand member (N5) yields a `members` mismatch on the group and an undesired `/policy/group[name=…]/member[address=…]`; a foreign table (N5) is undesired;
-  - `/policy/management` is protected: absent from desired comparison output when present, never undesired;
+  - `/policy/management`, `/policy/base[…]` and `/policy/routing[…]` are protected: absent from desired comparison output when present, never undesired; a missing one is a mismatch that reconcile restores;
   - a dcfabric and a site_edge report are byte-identical before and after.
-- [ ] T040 [P] [US1] [US2] Write tests/unit/test_orchestrator/adapters/test_nftables.py: `normalize_nftables_state` on N1 (empty `inet snapl` → no policy keys, foreign tables per N1), N2, N3, N4, N5; comment grammar `snapl|<service>|<consumer>` parsed into keys; rules without a `snapl|` comment become `foreign-rule` keyed by handle; set members sorted; members without `comment "snapl"` emitted as foreign members.
+- [ ] T040 [P] [US1] [US2] Write tests/unit/test_orchestrator/adapters/test_nftables.py: `normalize_nftables_state` on N1 (empty `inet snapl` → no policy keys, foreign tables per N1), N2, N3, N4, N5; comment grammar `snapl|<service>|<consumer>` parsed into keys; `snapl|base|<rule>` and `snapl|routing|<peer>` parsed into the `base` and `routing` kinds, never into `foreign-rule`; rules without a `snapl|` comment become `foreign-rule` keyed by handle; set members sorted; members without `comment "snapl"` emitted as foreign members.
 - [ ] T041 [P] Write tests/unit/test_orchestrator/adapters/test_adapters.py: `drift_paths(None)` and `drift_paths("Nokia SR Linux")` equal today's `DRIFT_PATHS`; `normalize("Nokia SR Linux", …)` is `normalize_srlinux_state`; `"Linux nftables"` maps to `("ruleset",)` and `normalize_nftables_state`; an unknown platform raises `ValueError` naming it.
-- [ ] T042 [P] [US1] Write tests/unit/test_executor/test_nft_renderer.py: for each seed boundary (corp-host, web-01, api-01, db-01, fw-01), the rendered script equals an expected-text fixture written from N2 (contracts §5); identical intent renders byte-identical text (FR-019); a host has no `forward` chain; fw-01's `input` holds only the management allowance; group names, rule comments and element comments as contracts §5.
+- [ ] T042 [P] [US1] Write tests/unit/test_executor/test_nft_renderer.py: for each seed boundary (corp-host, web-01, api-01, db-01, fw-01), the rendered script equals an expected-text fixture written from N2 (contracts §5); identical intent renders byte-identical text (FR-019); a host has no `forward` chain; fw-01's `input` holds only the base rules, the management allowance and `snapl|routing|10.60.1.0`; a host has no routing allowance; group names, rule comments and element comments as contracts §5.
 - [ ] T043 [P] [US1] [US4] Write tests/unit/test_executor/test_nft_executor.py with the SSH call faked at `snapl_executor/nft/ssh.py`:
   - `apply` sends the whole script on stdin to `nft -f -` in one call; a non-zero exit is `success=False` with stderr as error; host-key mismatch is `success=False` naming the device, with no retry (FR-038);
   - `dry_run` renders and never connects;
@@ -176,8 +178,8 @@
 
 ### Implementation
 
-- [ ] T049 [US1] Add `PolicyRuleIntent`, `AddressGroup` and the three `DesiredState` fields to packages/intent/snapl_intent/models.py.
-- [ ] T050 [US1] [US2] Add the seven kinds to `ENTITY_FIELD_MAP` in packages/observability/snapl_observability/structural/diff.py, with `management` in the protected set and the three `foreign_*` kinds on the undesired pass only.
+- [ ] T049 [US1] Add `PolicyRuleIntent`, `AddressGroup` and the four `DesiredState` fields to packages/intent/snapl_intent/models.py.
+- [ ] T050 [US1] [US2] Add the nine kinds to `ENTITY_FIELD_MAP` in packages/observability/snapl_observability/structural/diff.py, with `management`, `base` and `routing` in the protected set and the three `foreign_*` kinds on the undesired pass only.
 - [ ] T051 [US1] [US2] Write packages/orchestrator/snapl_orchestrator/adapters/nftables.py and the platform map in adapters/__init__.py; switch activities/collector.py and activities/observability.py to `drift_paths(device.platform)` and `normalize(device.platform, data)`.
 - [ ] T052 [US1] Write packages/executor/snapl_executor/nft/renderer.py and templates/app_policy/ruleset.nft.j2.
 - [ ] T053 [US1] [US4] Add `update_groups` to packages/executor/snapl_executor/abc.py with the contracts §1 docstring; implement it in gnmi/executor.py (not supported); write nft/ssh.py (asyncssh, key-only, `known_hosts` enforced, env per contracts §10) and nft/executor.py.
@@ -199,9 +201,9 @@
 ### Tests (write first, verify they fail)
 
 - [ ] T058 [P] Extend tests/unit/test_intent/test_schema.py: `business_intent.yml` is gone (replace the assertion at line 58), `cmdb.yml` and `app_policy.yml` are discovered in Batch 3; readiness polls `CmdbApplication`, `CmdbComponent`, `PolicyService`, `PolicyConsumption`, `PolicyZone`, `PolicyFirewallSide`, `PolicyStandardRow`, `PolicyRule`; device roles include `server` and `firewall`.
-- [ ] T059 [P] [US1] Write tests/unit/test_intent/test_app_policy_seed.py: seed/app_policy/topology.yml matches research R12 and data-model §6 (applications and ids, components, hosts with eth1 addresses, services with visibility, consumptions, zones, firewall sides, standard rows); device addresses and ASNs collide with no other use case.
+- [ ] T059 [P] [US1] Write tests/unit/test_intent/test_app_policy_seed.py: seed/app_policy/topology.yml matches research R12 and data-model §6 (applications and ids, components, hosts with eth1 addresses, services with visibility, consumptions, zones, firewall sides with fw-01's dc side `routing_peer` 10.60.1.0, standard rows); device addresses and ASNs collide with no other use case.
 - [ ] T060 [P] Extend tests/unit/test_intent/test_seed.py: section order applications → components → devices → services → consumptions → zones → firewall sides → standard; every `PolicyService` is added to the `app_policy_services` group; seeding twice is idempotent.
-- [ ] T061 [P] [US1] Extend tests/unit/test_intent/test_store.py with fixtures shaped from N7 (T066): a host-class `PolicyRule` lands on every host of its provider component and on no other device, flattened to one `PolicyRuleIntent` per consumer; a firewall rule lands on its `boundary` only; `address_groups` hold every referenced group with members from the hosts' eth1 addresses; `boundary_kind` set from the device role; dcfabric and site_edge desired states unchanged.
+- [ ] T061 [P] [US1] Extend tests/unit/test_intent/test_store.py with fixtures shaped from N7 (T066): a host-class `PolicyRule` lands on every host of its provider component and on no other device, flattened to one `PolicyRuleIntent` per consumer; a firewall rule lands on its `boundary` only; `address_groups` hold every referenced group with members from the hosts' eth1 addresses; `boundary_kind` set from the device role; a firewall's `routing_peers` from its sides' `routing_peer`, hosts' empty; dcfabric and site_edge desired states unchanged.
 - [ ] T062 [P] [US6] Write tests/unit/test_infrahub_repo/test_manifest.py: `.infrahub.yml` names exist as files, its classes import, its query names match `.gql` files, and its keys match what T028 recorded.
 
 ### Implementation

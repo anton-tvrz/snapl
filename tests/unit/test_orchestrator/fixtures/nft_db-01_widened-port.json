@@ -207,7 +207,7 @@
                   "field": "sport"
                 }
               },
-              "right": 35251
+              "right": 39241
             }
           },
           {
@@ -253,7 +253,7 @@
                   "field": "sport"
                 }
               },
-              "right": 54154
+              "right": 48974
             }
           },
           {
@@ -308,7 +308,7 @@
       "table": {
         "family": "inet",
         "name": "snapl",
-        "handle": 9
+        "handle": 6
       }
     },
     {
@@ -369,6 +369,7 @@
         "table": "snapl",
         "chain": "input",
         "handle": 4,
+        "comment": "snapl|base|established",
         "expr": [
           {
             "match": {
@@ -396,6 +397,7 @@
         "table": "snapl",
         "chain": "input",
         "handle": 5,
+        "comment": "snapl|base|loopback",
         "expr": [
           {
             "match": {

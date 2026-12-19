@@ -59,9 +59,11 @@ Decisions taken while planning, each with its rationale and the alternatives rej
 **Decision**: snapl owns `table inet snapl` on each boundary. A deploy sends one `nft -f -` script over SSH that **adds, deletes and redefines the table in one transaction** (`table inet snapl {}` / `delete table inet snapl` / `table inet snapl { ... }`), which nftables applies atomically. Layout:
 
 - one named set per address group that any rule on this boundary uses, `type ipv4_addr; flags interval`, named after the group (`APP0001-orders-api`); every element carries `comment "snapl"` (R9);
-- **host**: chain `input` (hook input, policy drop): `ct state established,related accept`, `iifname "lo" accept`, the management allowance, then one rule per (service, consumer group): `ip saddr @<consumer group> <proto> dport <min-max> accept comment "snapl|<service>|<consumer group>"`;
-- **firewall**: chain `forward` (hook forward, policy drop) with the same shape plus `ip daddr @<provider group>`; chain `input` with the management allowance only;
-- the **management allowance** (protected set, FR-018): `iifname "eth0" accept comment "snapl|management"`; eth0 is containerlab's management interface on every Linux node.
+- **host**: chain `input` (hook input, policy drop): the base rules, the management allowance, then one rule per (service, consumer group): `ip saddr @<consumer group> <proto> dport <min-max> accept comment "snapl|<service>|<consumer group>"`;
+- **firewall**: chain `forward` (hook forward, policy drop) with the same shape plus `ip daddr @<provider group>`; chain `input` with the base rules, the management allowance and the routing allowance only;
+- the **management allowance** (protected set, FR-018): `iifname "eth0" accept comment "snapl|management"`; eth0 is containerlab's management interface on every Linux node;
+- the **base rules** (protected): `ct state established,related accept comment "snapl|base|established"` first in each base chain, and `iifname "lo" accept comment "snapl|base|loopback"` in `input`;
+- the **routing allowance** (firewall only, protected, FR-018): `ip saddr <peer> tcp dport 179 accept comment "snapl|routing|<peer>"` for each BGP peer on the firewall's zone sides.
 
 Nested `<service>-consumers` groups are flattened here: one nft rule per consumer group, because nft sets cannot contain sets. The nesting stays in Infrahub and in the drift names.
 
@@ -72,6 +74,8 @@ Nested `<service>-consumers` groups are flattened here: one nft rule per consume
 **Spike S2**: an arm64 image with `nft` and `sshd` (R6); `nft -j list ruleset` round-trips comments on rules and on set elements; the add/delete/define idiom is accepted in one `nft -f`.
 
 **S2 outcome (2026-12-17, [spikes.md](spikes.md#s2-and-n2-the-ruleset-of-contracts-5-t022))**: as planned. The replace is one kernel transaction, a re-apply is identical except the table handle, comments round-trip, and hyphenated set names are accepted. Two changes for PR E: the base rules (`ct state established,related accept`, `iifname "lo" accept`) get a comment (for example `snapl|base`) and are protected like `snapl|management`, because a rule without a `snapl|` comment must mean "not from intent"; and whether a firewall's protected set allows its BGP peer (today only fw-01's outbound session survives `policy drop`) is a product call. Every node also ships with Docker's `ip nat` table, which is never foreign.
+
+**Decided 2026-12-19**: both changes adopted, as the base rules and the routing allowance above. On the lab, with fw-01 made passive so only dc-leaf opens the session, BGP stayed `Active` under the old ruleset and came up under the new one ([spikes.md](spikes.md#decided-2026-12-19-base-rules-and-the-routing-allowance)).
 
 ---
 
@@ -85,6 +89,8 @@ Nested `<service>-consumers` groups are flattened here: one nft rule per consume
 | `/policy/group[name={name}]` | `members` (sorted list) | named sets in `inet snapl` |
 | `/policy/posture[chain={chain}]` | `policy` | base chains in `inet snapl` |
 | `/policy/management` | `present` | the `snapl|management` rule (protected) |
+| `/policy/base[chain={chain}][rule={rule}]` | `present` | the `snapl|base|<rule>` rules (protected) |
+| `/policy/routing[peer={peer}]` | `present` | the `snapl|routing|<peer>` rules, firewall only (protected) |
 | `/policy/foreign-rule[handle={handle}]` | `text` | rules in `inet snapl` without a `snapl|` comment |
 | `/policy/foreign-table[family={family}][name={name}]` | `present` | any table other than `inet snapl` |
 
