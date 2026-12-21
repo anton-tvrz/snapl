@@ -69,15 +69,15 @@ table inet snapl {
   set APP0001-orders-api { type ipv4_addr; flags interval; elements = { 10.60.22.10 comment "snapl" } }
   chain input {
     type filter hook input priority filter; policy drop;
-    ct state established,related accept
-    iifname "lo" accept
+    ct state established,related accept comment "snapl|base|established"
+    iifname "lo" accept comment "snapl|base|loopback"
     iifname "eth0" accept comment "snapl|management"
     ip saddr @APP0001-orders-web ip daddr @APP0001-orders-api tcp dport 8080-8080 accept comment "snapl|APP0001-orders-api|APP0001-orders-web"
   }
 }
 ```
 
-A firewall adds `chain forward` (hook forward, policy drop) with the rules and keeps only the management allowance in `input`. Rule comment grammar: `snapl|<service>|<consumer group>`; `snapl|management` for the protected rule. Element comment: `snapl`. Byte-identical rendering for identical intent (idempotency, FR-019). Pinned by `test_nft_renderer.py` against the expected text of each seed boundary, and by capture N2 (research S2) for acceptance by the device.
+A firewall adds `chain forward` (hook forward, policy drop), starting with `snapl|base|established`, then the rules. Its `input` keeps only the base rules, the management allowance and, for each routing peer (data-model §3), `ip saddr <peer> tcp dport 179 accept comment "snapl|routing|<peer>"`. Rule comment grammar: `snapl|<service>|<consumer group>`; the protected rules are `snapl|management`, `snapl|base|established`, `snapl|base|loopback` and `snapl|routing|<peer>`. A service key always starts `APP`, so it never reads as `base` or `routing`. Element comment: `snapl`. Byte-identical rendering for identical intent (idempotency, FR-019). Pinned by `test_nft_renderer.py` against the expected text of each seed boundary, and by capture N2 (research S2) for acceptance by the device.
 
 ## 6. DesiredState: additive
 

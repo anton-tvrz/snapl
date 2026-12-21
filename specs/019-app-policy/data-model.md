@@ -39,6 +39,7 @@ Hosts are `DcimDevice` with `use_case: app_policy`, role `server`, platform `Lin
 | `PolicyFirewallSide` | `firewall` | one | `DcimDevice` (role `firewall`) |
 | | `zone` | one | `PolicyZone` |
 | | `interface` | Text | the firewall's interface facing that zone |
+| | `routing_peer` | IPv4 address, optional | the BGP neighbour the firewall reaches through this side; renders the routing allowance (FR-018) |
 | `PolicyStandardRow` | `consumer_zone`, `provider_zone` | one each | `PolicyZone`; unique pair |
 | | `enforce_at` | List | subset of `host`, `firewall` |
 | `PolicyRule` | `service` | one | `PolicyService` |
@@ -97,9 +98,10 @@ class DesiredState(BaseModel):
     boundary_kind: Literal["host", "firewall"] | None = None
     policy_rules: list[PolicyRuleIntent] = Field(default_factory=list)
     address_groups: list[AddressGroup] = Field(default_factory=list)
+    routing_peers: list[str] = Field(default_factory=list)  # firewall only: BGP peers, sorted, unique
 ```
 
-A `PolicyRule` with n consumer groups becomes n `PolicyRuleIntent`s (the flattening of research R4). `address_groups` holds every group referenced by this device's rules: consumer groups and destination groups.
+A `PolicyRule` with n consumer groups becomes n `PolicyRuleIntent`s (the flattening of research R4). `address_groups` holds every group referenced by this device's rules: consumer groups and destination groups. `routing_peers` holds the `routing_peer` of each of a firewall's sides that has one; it is empty for hosts.
 
 **Tests**: `test_models.py` (defaults keep every existing fixture valid; port bounds), `test_store.py` (host-class rule lands on each host of the provider component and nowhere else; firewall rule lands on its boundary; members resolved from host interfaces; dcfabric and site_edge states unchanged).
 
@@ -113,13 +115,15 @@ The adapter (`adapters/nftables.py`) turns `nft -j list ruleset` into flat path-
 | `address_group` | `/policy/group[name={name}]` | `name` | `members` | members compared as a sorted list |
 | `posture` | `/policy/posture[chain={chain}]` | `chain` | `policy` | desired `drop` for `input` (host, firewall) and `forward` (firewall) |
 | `management` | `/policy/management` | none | `present` | `protected`: never undesired, never removed |
+| `base` | `/policy/base[chain={chain}][rule={rule}]` | `chain`, `rule` | `present` | `protected`; `rule` is `established` (each base chain) or `loopback` (`input`) |
+| `routing` | `/policy/routing[peer={peer}]` | `peer` | `present` | `protected`; desired from `routing_peers`, firewall only. A peer gone from intent leaves with the next deploy's replace, never by reconcile |
 | `foreign_rule` | `/policy/foreign-rule[handle={handle}]` | `handle` | `text` | undesired pass only |
 | `foreign_member` | `/policy/group[name={name}]/member[address={address}]` | `name`, `address` | `provenance` | undesired pass only; members without `comment "snapl"` |
 | `foreign_table` | `/policy/foreign-table[family={family}][name={name}]` | `family`, `name` | `present` | undesired pass only; never in a reconcile plan |
 
 Drift items on `policy_rule` therefore read `/policy/rule[service=APP0001-orders-db][consumer=APP0001-orders-api] port_max: desired 5432, actual 5440`: service, consumer and (from the report's device) boundary (FR-025).
 
-**Tests**: `test_diff.py` (each kind forward and reverse; protected management; a dcfabric and a site_edge report unchanged), `adapters/test_nftables.py` (normalization of captured `nft -j` fixtures: converged, hand-added accept on fw-01, widened port on db-01, posture flipped, hand-added member, foreign table).
+**Tests**: `test_diff.py` (each kind forward and reverse; protected management, base and routing; a dcfabric and a site_edge report unchanged), `adapters/test_nftables.py` (normalization of captured `nft -j` fixtures: converged, hand-added accept on fw-01, widened port on db-01, posture flipped, hand-added member, foreign table).
 
 ## 5. Workflow state
 
@@ -168,7 +172,7 @@ Deploys and confirmed reconciles record as today, plus a `policy_removed` step p
 
 Consumptions: `orders-web → orders-api`, `orders-api → orders-db`, `backoffice-client → orders-web`.
 
-Zones `corp` 10.60.10.0/24, `dc` 10.60.16.0/20; fw-01 sides `corp` (eth1) and `dc` (eth2). Standard: `dc→dc: [host]`, `corp→dc: [firewall, host]`.
+Zones `corp` 10.60.10.0/24, `dc` 10.60.16.0/20; fw-01 sides `corp` (eth1) and `dc` (eth2, `routing_peer` 10.60.1.0, dc-leaf). Standard: `dc→dc: [host]`, `corp→dc: [firewall, host]`.
 
 Compiled (expected, pinned by `test_compile.py`):
 

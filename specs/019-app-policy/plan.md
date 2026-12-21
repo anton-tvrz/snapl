@@ -13,7 +13,7 @@ The closed loop is unchanged in shape. What is new, block by block:
 2. **Compile (in Infrahub)**: `infrahub/` repository: `compile_rules` (pure), the generator, the guard check.
 3. **Executor**: `NftExecutor` (renderer + SSH), `PlatformExecutor`, and one new ABC method, `update_groups`.
 4. **Collector**: `NftCollector`, `PlatformCollector`.
-5. **Observability**: seven field-map kinds under `/policy/...`.
+5. **Observability**: nine field-map kinds under `/policy/...`.
 6. **Orchestrator**: an nftables adapter and a platform → adapter map; `PlanReconcile`/`ReconcileBoundary`; `InventorySync` and its schedule; the deploy guard for undesired config on boundaries; telemetry restricted to streaming platforms.
 7. **Presentation**: `snapl reconcile` previews and confirms on boundaries (`--yes`); `snapl deploy` explains `undesired_config_present`.
 8. **Lab**: `containerlab/app_policy.yml`, two local images (app-host, fw with FRR), host keys recorded at deploy.
@@ -112,7 +112,7 @@ packages/collector/snapl_collector/
 └── nft/__init__.py, nft/ssh.py, nft/collector.py       N
 
 packages/observability/snapl_observability/structural/
-└── diff.py                                             C  policy_rule, address_group, posture, management (protected),
+└── diff.py                                             C  policy_rule, address_group, posture, management, base, routing (protected),
                                                            foreign_rule, foreign_member, foreign_table
 
 packages/orchestrator/snapl_orchestrator/
@@ -181,7 +181,7 @@ Each step is Red → Green → Refactor. Steps 1 and 8 need the live lab or the 
 1. **Spikes and captures (live).** S1 (Infrahub generator + check on a local-path repository, on a branch, in a proposed change) on the dev stack. S2/S3/S4 on a throwaway `app_policy` lab: images build on arm64, FRR peers with dc-leaf, `nft -f` atomic replace, comments on rules and set elements survive `nft -j`. Captures N1 to N6 committed as fixtures with provenance. **S1 and S4 can change the plan** (Risks).
 2. **Compile.** `test_compile.py`, `test_guard.py` → `compile.py`, `guard.py`. Pure, on plain data from data-model §6.
 3. **Intent models.** `test_models.py` → `models.py`. Existing suites pass unmodified.
-4. **Diff.** `test_diff.py` → `diff.py`: the seven kinds against normalized shapes; dcfabric and site_edge reports unchanged.
+4. **Diff.** `test_diff.py` → `diff.py`: the nine kinds against normalized shapes; dcfabric and site_edge reports unchanged.
 5. **Adapter.** `test_nftables.py`, `test_adapters.py` → `adapters/nftables.py`, `adapters/__init__.py`; activities use the map.
 6. **Executor and collector.** `test_nft_renderer.py` → renderer + template (expected text per seed boundary); `test_nft_executor.py`, `test_nft_collector.py` (SSH faked at the `nft/ssh.py` seam) → executors, collectors; `abc.py` + `GnmiExecutor.update_groups`; routers. Then `test_render_diff_contract.py`'s `app_policy` case closes the loop offline.
 7. **Orchestrator and CLI.** Deploy guard; `PlanReconcile`/`ReconcileBoundary`; `InventorySync` and its schedule; telemetry filter; bootstrap; CLI and render. All on Temporal's test environment, with the memory notes on time-skipping caveats applied (`start_local` where close or cancel behaviour matters).

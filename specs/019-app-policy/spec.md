@@ -35,6 +35,7 @@ Two kinds of policy boundary enforce it in this feature: **the host firewall** o
 - Q: Can a consumer stop consuming? → A: Yes. Removing a consumption removes its group from the rule on every boundary at the next deploy.
 - Q: Approval of a consumption by the provider's owner? → A: Not now. The model must leave room for it.
 - Q: Default posture? → A: Hosts deny inbound by default and leave outbound open. The firewall denies between zones by default and allows return traffic. Management access is always allowed.
+- Q: Does a firewall's protected set cover its routing sessions? → A: Yes (2026-12-19). A firewall always accepts BGP from each of its peers, whichever side opens the session, and no policy can remove it. App policy owns the data plane only; a boundary's management and control plane are its protected set (FR-018).
 - Q: Who owns the snapl rules on a boundary? → A: snapl owns one rule set per boundary and replaces it whole, so reconcile removes rules added inside it by hand. This needs a constitution amendment (FR-033).
 - Q: How does reconcile on a policy boundary treat rules added by hand inside snapl's rule set? → A: It previews every removal and restore and writes only after the operator confirms; a `--yes` flag allows non-interactive use (FR-028).
 - Q: How unique must names be? → A: An application has a unique identifier and a separate human-friendly name. Component and service names are unique within their application. Group names on boundaries are prefixed with the application identifier, e.g. `APP0042-api` and `APP0042-api-consumers` (FR-001, FR-003, FR-010).
@@ -173,7 +174,7 @@ The owner of `backoffice` tries to consume `orders-db`, which is private to `ord
 - **A compiled rule edited by hand in the Source of Truth.** It does not survive the next generator run, and snapl reads only generated rules. A person changes policy by changing services and consumptions.
 - **Rules added outside snapl's rule set on a boundary** (another table made by hand) are reported as undesired on that boundary. They are never removed by snapl in this feature.
 - **The default posture changed by hand** (a boundary's inbound default flipped to accept) is drift on that boundary, named as the posture, and reconcile restores it.
-- **Management access.** No policy, standard or reconcile can remove the allowance for management traffic. It is the boundary's protected set.
+- **Management and routing access.** No policy, standard or reconcile can remove the allowance for management traffic, or a firewall's allowance for its BGP peers. They are the boundary's protected set.
 - **A boundary that cannot be reached** is reported as errored on a scan, like any device. The others are still evaluated.
 - **A boundary whose host key changed** since lab-up is reported as errored and is neither read nor written (FR-038).
 - **A host removed from the inventory entirely** is no longer a boundary snapl manages. Its rule set is left as it was, and its address leaves every group within one inventory interval.
@@ -210,7 +211,7 @@ The owner of `backoffice` tries to consume `orders-db`, which is private to `ord
 - **FR-015**: The System MUST render each boundary's compiled rules, its group memberships, its default posture and its management allowance into one rule set that snapl owns on that boundary, and deploy it through the existing deploy path.
 - **FR-016**: Boundaries MUST see groups, never individual addresses inside rules. Group membership is resolved from the inventory at render time.
 - **FR-017**: Host boundaries MUST deny inbound traffic by default and leave outbound open. The firewall MUST deny traffic between zones by default and allow return traffic of allowed connections.
-- **FR-018**: Every boundary MUST always allow management traffic from the snapl worker and the lab's management network. It is the boundary's protected set and no policy can remove it.
+- **FR-018**: Every boundary MUST always allow management traffic from the snapl worker and the lab's management network. A network firewall MUST also always accept BGP from each routing peer recorded on its zone sides. These allowances, with the rules that keep return traffic and loopback working, are the boundary's protected set and no policy can remove them.
 - **FR-019**: Deploying MUST replace snapl's rule set on a boundary whole, so a rule, group member or consumer the intent no longer holds is gone after the deploy. Deploying the same intent twice MUST leave the boundary unchanged (Principle VIII.4).
 - **FR-020**: The audit trail MUST record each deploy's removals of consumer groups and rules, naming the consumer and the service.
 - **FR-038**: snapl MUST log in to policy boundaries with a key, never a password; the private key comes from the worker's environment. Each boundary's host key MUST be recorded when the lab comes up, and snapl MUST refuse to read from or write to a boundary whose host key does not match, reporting it as errored.
