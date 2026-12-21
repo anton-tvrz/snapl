@@ -184,6 +184,23 @@ def test_test_e2e_records_its_run_with_the_unchanged_command():
     assert (suite, command) == ("e2e", "SNAPL_E2E=1 pytest tests/e2e -m e2e -v")
 
 
+def test_test_e2e_select_narrows_the_run_with_dash_k():
+    """Spec 008 T070: one arc on its own, still recorded as an e2e run."""
+    with patch.object(main, "record_run", return_value=0) as record:
+        main.test_e2e(MagicMock(spec=Context), select="site_edge")
+
+    _ctx_arg, suite, command = record.call_args.args
+    assert (suite, command) == ("e2e", "SNAPL_E2E=1 pytest tests/e2e -m e2e -v -k site_edge")
+
+
+def test_test_e2e_select_is_quoted_for_the_shell():
+    with patch.object(main, "record_run", return_value=0) as record:
+        main.test_e2e(MagicMock(spec=Context), select="demo_arc and not phase5")
+
+    _ctx_arg, _suite, command = record.call_args.args
+    assert command == "SNAPL_E2E=1 pytest tests/e2e -m e2e -v -k 'demo_arc and not phase5'"
+
+
 def test_test_integration_runs_the_integration_suite():
     with patch.object(main, "record_run", return_value=0) as record:
         main.test_integration(MagicMock(spec=Context))
