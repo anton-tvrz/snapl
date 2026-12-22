@@ -123,7 +123,7 @@ Start simple, add complexity only when needed. Three similar lines of code are b
 2. **Drift response is part of drift detection** — Every drift-detection path has a defined response: `report` (default), `remediate` (operator-triggered or explicitly automated), or `suppress` (e.g. maintenance windows). Detecting drift without a defined response is an incomplete feature. Auto-remediation is never the silent default.
 3. **Intent extends beyond configuration** — Intent may declare operational expectations (BGP sessions established, interfaces oper-up, thresholds), not only config. Verification compares reality against intent; liveness alone never passes verification ("operationally up" ≠ "correct").
 4. **Executor idempotency** — `Executor.apply()` is idempotent: applying the same intent twice yields the same device state with no additional change. Workflows may safely retry applies. Destructive or uncertain changes go through `dry_run()` first.
-5. **Undesired config** — Configuration present on a device and absent from intent is drift, and it is reported. Removing it is a destructive change: never automatic, always preceded by `dry_run()`, and never applied to the protected set (management and system interfaces, and a policy boundary's management allowance). (See spec 007.) On a network device the removal path is `snapl remove` (spec 013). On a policy boundary, where snapl owns one rule set and replaces it whole, it is a reconcile that previews every removal and writes only after the operator confirms (spec 019). The one scheduled exception: a schedule may change a policy boundary's group membership, removing only members snapl itself wrote (ADR-0006).
+5. **Undesired config** — Configuration present on a device and absent from intent is drift, and it is reported. Removing it is a destructive change: never automatic, always preceded by `dry_run()`, and never applied to the protected set (management and system interfaces; on a policy boundary, its management allowance, its base rules for established and loopback traffic, and a firewall's allowance for its BGP peers). (See spec 007.) On a network device the removal path is `snapl remove` (spec 013). On a policy boundary, where snapl owns one rule set and replaces it whole, it is a reconcile that previews every removal and writes only after the operator confirms (spec 019). A rule snapl itself wrote on a policy boundary, and that intent has since dropped, may also be removed by an operator's deploy: that removal is the reviewed intent change itself. A deploy that finds hand-made config on the boundary refuses and names the reconcile. The one scheduled exception: a schedule may change a policy boundary's group membership, removing only members snapl itself wrote (ADR-0006).
 
 ## Use Cases
 
@@ -152,7 +152,7 @@ SD-WAN (hub/spoke overlay) and WAN backbone (IS-IS/MPLS-style underlay, traffic 
 - pygnmi for gNMI operations
 - asyncssh for SSH to policy boundaries: key-only login, host keys recorded when the lab comes up (ADR-0006)
 - nftables as the policy boundaries' enforcement (ADR-0006)
-- Infrahub generators and checks, run by Infrahub from this repository's `infrahub/` folder, read from the local checkout (ADR-0006)
+- Infrahub generators and checks, run by Infrahub from this repository's `infrahub_repo/` folder, read from the local checkout (ADR-0006)
 - Pydantic v2 for all data models
 - Jinja2 for config template rendering
 - FastAPI and uvicorn for the read-only operator dashboard (`snapl dashboard`, ADR-0005)
@@ -205,4 +205,4 @@ Amendments require:
 2. A version bump here (major for removed or redefined principles, minor for added ones, patch for wording)
 3. A PR the maintainer merges
 
-**Version**: 3.0.0 | **Ratified**: 2026-04-14 | **Last Amended**: 2026-12-16 (ADR-0006: policy boundaries as a second target class; Principle VI redefined, Principle VIII.5's removal paths)
+**Version**: 3.1.0 | **Ratified**: 2026-04-14 | **Last Amended**: 2026-12-22 (ADR-0006, amended: Principle VIII.5 lets a deploy remove snapl's own dropped rules on a policy boundary, and names a boundary's full protected set)
