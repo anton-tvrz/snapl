@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted with constitution 3.0.0 (#431). Nothing it allows is built yet: spec 019 PRs B to I build it (#429). Until spec 019's live run, policy boundaries are specified, not demonstrated, and snapl claims nothing about them.
+Accepted with constitution 3.0.0 (#431). Amended 2026-12-22 with constitution 3.1.0 (see Amendment). Nothing it allows is built yet: spec 019 PRs B to I build it (#429). Until spec 019's live run, policy boundaries are specified, not demonstrated, and snapl claims nothing about them.
 
 ## Date
 
@@ -51,6 +51,8 @@ On a policy boundary, removing config intent does not hold happens only through 
 
 A boundary's management allowance joins the protected set: never reported as undesired, never removed.
 
+The Amendment adds one more removal path, for rules snapl itself wrote, and two more entries to the protected set.
+
 ### 3. An exception to spec 013 FR-012, scoped to group membership
 
 The inventory schedule may change a boundary's address-group membership, including removing a member, **only for members snapl itself wrote** (each carries snapl's provenance mark on the device). It never removes a member snapl did not write, and never changes rules, posture or the management allowance (spec 019 FR-022). Nothing else may remove anything on a schedule.
@@ -59,7 +61,7 @@ The inventory schedule may change a boundary's address-group membership, includi
 
 - **asyncssh** in `snapl-executor` and `snapl-collector`: key-only login, host keys recorded when the lab comes up, connection refused on a mismatch (spec 019 FR-038).
 - **nftables** on policy boundaries.
-- **Infrahub generators and checks**, run by Infrahub's task worker from this repository's `infrahub/` folder, read from the local checkout (no network dependency at run time).
+- **Infrahub generators and checks**, run by Infrahub's task worker from this repository's `infrahub_repo/` folder, read from the local checkout (no network dependency at run time).
 - **FRR**, in the lab only, as the firewall node's routing; snapl does not manage it.
 
 ### 5. Use Cases
@@ -98,3 +100,13 @@ flowchart LR
 - Infrahub runs code from this repository, so the generator's correctness is now part of the Source of Truth's behaviour; it is kept pure and unit-tested (spec 019 research R1).
 - Principle VI is longer, and "single-vendor" now needs its qualifier ("for network devices") wherever it is claimed.
 - A rule added by hand with a forged provenance mark is reported as drift, but a deploy replaces it without a preview (spec 019 research R10, a documented limitation).
+
+## Amendment, 2026-12-22 (constitution 3.1.0)
+
+Spec 019's spikes and readiness reviews found three places where the text above did not match the design.
+
+1. **A deploy may remove snapl's own dropped rules.** When a consumer stops consuming a service, the operator's deploy must take the rule off the boundary (spec 019 US3, FR-019). `snapl deploy` replaces snapl's table whole, so it does that without a preview, which VIII.5 did not allow. The removal was already reviewed: it is the intent change. This covers only rules carrying snapl's provenance mark. Anything else on the boundary still stops the deploy and needs the previewed, confirmed reconcile. The deploy records which service and consumer pairs it removed. Rejected: a preview on every boundary deploy, which would ask the operator to confirm the change they had just approved.
+2. **The protected set is three things, not one**: the management allowance, the base rules (established and loopback traffic), and a firewall's allowance for its BGP peers (spec 019 FR-018, #440). Losing any of them cuts snapl or the network off from the boundary. A deploy or reconcile renders them again. When intent drops a BGP peer, its allowance goes with it.
+3. **The folder is `infrahub_repo/`.** Infrahub's own Python package is called `infrahub` and shadows a folder of that name (spike S1). The code merged in #437 is still in `infrahub/`; spec 019 PR F renames it.
+
+Two gaps are accepted and listed as known limitations in spec 019: a hand-made rule that copies both snapl's mark and the exact shape of one of its rules is replaced without a preview, and so is a hand change made between a deploy's check and its write.
